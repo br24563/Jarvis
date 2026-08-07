@@ -1,0 +1,96 @@
+"""Settings: the single source of truth for all runtime configuration."""
+from __future__ import annotations
+
+from .deps import dataclass, field, pathlib, json, log
+
+
+@dataclass
+class Settings:
+    # ── Identity ──────────────────────────────────────────────────────────────
+    assistant_name: str = "Jarvis"
+    wake_words: tuple[str, ...] = ("jarvis", "hey jarvis", "ok jarvis")
+
+    # ── Speech recognition ────────────────────────────────────────────────────
+    whisper_model_size: str = "base"          # tiny / base / small / medium / large-v3
+    whisper_device: str = "cpu"               # cpu | cuda
+    whisper_compute_type: str = "int8"        # int8 | float16 | float32
+    whisper_language: str = "en"
+    whisper_beam_size: int = 1            # 1=greedy (fast); 5=beam search (accurate)
+    mic_index: int | None = None              # None → default mic
+    mic_energy_threshold: int = 200       # lower = more sensitive; raise if false triggers
+    mic_dynamic_energy: bool = True       # auto-adjusts to ambient noise level
+    mic_pause_threshold: float = 0.6          # seconds of silence = end of phrase
+    mic_phrase_timeout: float = 15.0          # max phrase length
+
+    # ── TTS ───────────────────────────────────────────────────────────────────
+    tts_voice: str = "en-US-AriaNeural"
+    tts_rate: str = "+10%"
+    tts_pitch: str = "+0Hz"
+    tts_volume: str = "+0%"
+
+    # ── Command matching ──────────────────────────────────────────────────────
+    fuzzy_threshold: int = 88                 # 0-100; below this = no match
+    fuzzy_limit: int = 3                      # candidates to consider
+
+    # ── Temp / cache dirs ─────────────────────────────────────────────────────
+    cache_dir: pathlib.Path = field(
+        default_factory=lambda: pathlib.Path.home() / ".jarvis" / "cache"
+    )
+    tts_cache_dir: pathlib.Path = field(
+        default_factory=lambda: pathlib.Path.home() / ".jarvis" / "tts_cache"
+    )
+
+    # ── Behaviour ─────────────────────────────────────────────────────────────
+    always_listen: bool = False               # skip wake-word detection
+    text_mode: bool = False                   # keyboard-only input
+    confirm_dangerous: bool = True            # prompt before destructive ops
+    max_history: int = 200                    # command history length
+
+    # ── Networking ────────────────────────────────────────────────────────────
+    http_timeout: int = 10                    # seconds
+
+    # ── AI integration (optional) ─────────────────────────────────────────────
+    ai_enabled: bool = False
+    ai_base_url: str = "http://localhost:11434/api/generate"   # Ollama default
+    ai_model: str = "llama3"
+    ai_system_prompt: str = (
+        "You are Jarvis, a concise and helpful Windows voice assistant. "
+        "Answer in 1–3 sentences unless asked for detail."
+    )
+
+    def __post_init__(self) -> None:
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.tts_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def save(self, path: pathlib.Path | None = None) -> None:
+        p = path or (pathlib.Path.home() / ".jarvis" / "settings.json")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            k: str(v) if isinstance(v, pathlib.Path) else v
+            for k, v in self.__dict__.items()
+            if not k.startswith("_")
+        }
+        new_content = json.dumps(data, indent=2)
+        # Skip write if nothing changed (avoids disk I/O on clean exits)
+        if p.exists() and p.read_text(encoding="utf-8") == new_content:
+            log.debug("Settings unchanged — skipping save.")
+            return
+        p.write_text(new_content, encoding="utf-8")
+        log.info("Settings saved → %s", p)
+
+    @classmethod
+    def load(cls, path: pathlib.Path | None = None) -> "Settings":
+        p = path or (pathlib.Path.home() / ".jarvis" / "settings.json")
+        if not p.exists():
+            return cls()
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            for key in ("cache_dir", "tts_cache_dir"):
+                if key in raw:
+                    raw[key] = pathlib.Path(raw[key])
+            if "wake_words" in raw and isinstance(raw["wake_words"], list):
+                raw["wake_words"] = tuple(raw["wake_words"])
+            return cls(**{k: v for k, v in raw.items() if k in cls.__dataclass_fields__})
+        except Exception as exc:
+            log.warning("Could not load settings (%s); using defaults.", exc)
+            return cls()

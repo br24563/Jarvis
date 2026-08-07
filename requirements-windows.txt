@@ -1,0 +1,5 @@
+# Optional, Windows-only. Gives Jarvis native window management
+# (focus/move/resize/enumerate windows) instead of falling back to
+# keyboard-shortcut emulation.
+-r requirements.txt
+pywin32>=306

@@ -1,0 +1,393 @@
+"""Speech-to-text: microphone capture via sounddevice with simple
+energy-based voice-activity detection, transcribed offline by
+faster-whisper. Includes best-effort microphone auto-selection for
+Windows (PyAudio) and other platforms (sounddevice).
+"""
+from __future__ import annotations
+
+from .deps import sr, WhisperModel, sd, sf, np, queue, threading, time, tempfile, pathlib, log, IS_WINDOWS, fuzz
+from .models import JarvisState
+
+
+def _pick_best_windows_mic() -> int | None:
+    """
+    On Windows, pick the best physical microphone device index.
+    Prefers named hardware mics over virtual Sound Mapper entries.
+    Returns None if nothing suitable found (falls back to system default).
+    """
+    try:
+        import pyaudio
+        pa = pyaudio.PyAudio()
+        candidates = []
+        skip_keywords = ("mapper", "primary sound capture", "output", "speakers",
+                         "headphone", "omnisonic", "hdmi", "loopback")
+        prefer_keywords = ("microphone", "mic", "input", "stereo mix", "array")
+
+        for i in range(pa.get_device_count()):
+            info = pa.get_device_info_by_index(i)
+            if info["maxInputChannels"] < 1:
+                continue
+            name_low = info["name"].lower()
+            # Skip virtual/output devices
+            if any(kw in name_low for kw in skip_keywords):
+                continue
+            # Score: prefer devices with "microphone" or "mic" in the name
+            score = sum(2 if kw in name_low else 0 for kw in prefer_keywords)
+            candidates.append((score, i, info["name"]))
+            log.debug("Mic candidate: [%d] %s (score=%d)", i, info["name"], score)
+
+        pa.terminate()
+
+        if not candidates:
+            return None
+
+        # Pick highest score; on tie prefer lower index (more likely default)
+        candidates.sort(key=lambda x: (-x[0], x[1]))
+        best_score, best_idx, best_name = candidates[0]
+        log.info("Best mic: [%d] %s", best_idx, best_name)
+        return best_idx
+    except Exception as exc:
+        log.debug("_pick_best_windows_mic failed: %s", exc)
+        return None
+
+
+def _pick_best_sounddevice_mic() -> int | None:
+    """
+    Pick the best input device via sounddevice.
+    Prefers named hardware mics over virtual/output devices.
+    Returns None to use sounddevice default.
+    """
+    try:
+        devices = sd.query_devices()
+        skip_kw = ("mapper", "primary", "output", "speakers", "headphone",
+                   "omnisonic", "hdmi", "loopback", "stereo mix")
+        prefer_kw = ("microphone", "mic", "array", "input", "realtek")
+        candidates = []
+        for i, dev in enumerate(devices):
+            if dev["max_input_channels"] < 1:
+                continue
+            name_low = dev["name"].lower()
+            if any(kw in name_low for kw in skip_kw):
+                continue
+            score = sum(2 for kw in prefer_kw if kw in name_low)
+            candidates.append((score, i, dev["name"]))
+            log.debug("SD mic candidate: [%d] %s (score=%d)", i, dev["name"], score)
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: (-x[0], x[1]))
+        best_score, best_idx, best_name = candidates[0]
+        log.info("Best sounddevice mic: [%d] %s", best_idx, best_name)
+        return best_idx
+    except Exception as exc:
+        log.debug("_pick_best_sounddevice_mic failed: %s", exc)
+        return None
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# §8  STT engine (faster-whisper + sounddevice audio capture)
+# ──────────────────────────────────────────────────────────────────────────────
+class STTEngine:
+    """
+    Audio capture via sounddevice (bypasses SpeechRecognition's mic layer,
+    which is broken on Python 3.14) with simple energy-based VAD, feeding
+    directly into faster-whisper for fully offline transcription.
+    """
+
+    # Sample rate Whisper expects
+    WHISPER_RATE = 16000
+
+    def __init__(self, state: JarvisState) -> None:
+        self.state = state
+        self.cfg = state.settings
+        self._load_whisper()
+        self._init_audio()
+
+    def _load_whisper(self) -> None:
+        log.info(
+            "Loading Whisper model '%s' on %s …",
+            self.cfg.whisper_model_size,
+            self.cfg.whisper_device,
+        )
+        try:
+            self.state.whisper_model = WhisperModel(
+                self.cfg.whisper_model_size,
+                device=self.cfg.whisper_device,
+                compute_type=self.cfg.whisper_compute_type,
+            )
+            log.info("Whisper model loaded.")
+        except Exception as exc:
+            log.critical("Failed to load Whisper model: %s", exc)
+            raise
+
+    def _init_audio(self) -> None:
+        """Resolve the device index and verify sounddevice can open it."""
+        # Resolve device index
+        if self.cfg.mic_index is not None:
+            self._device_index: int | None = self.cfg.mic_index
+        elif IS_WINDOWS:
+            self._device_index = _pick_best_sounddevice_mic()
+        else:
+            self._device_index = None  # sounddevice default
+
+        # Verify the device is openable
+        try:
+            test = sd.rec(
+                int(0.1 * self.WHISPER_RATE),
+                samplerate=self.WHISPER_RATE,
+                channels=1,
+                dtype="float32",
+                device=self._device_index,
+            )
+            sd.wait()
+            self.state.microphone = True   # sentinel: mic is available
+            log.info(
+                "Audio device ready (device_index=%s, rate=%d Hz).",
+                self._device_index, self.WHISPER_RATE,
+            )
+        except Exception as exc:
+            log.warning("Audio device test failed: %s", exc)
+            log.warning("Falling back to default audio device.")
+            self._device_index = None
+            try:
+                test = sd.rec(
+                    int(0.1 * self.WHISPER_RATE),
+                    samplerate=self.WHISPER_RATE,
+                    channels=1,
+                    dtype="float32",
+                )
+                sd.wait()
+                self.state.microphone = True
+                log.info("Default audio device is working.")
+            except Exception as exc2:
+                log.error("No working audio input device found: %s", exc2)
+                self.state.microphone = None
+
+        # Measure ambient noise level for VAD threshold
+        self._noise_level: float = self.cfg.mic_energy_threshold / 32768.0
+        self._calibrated = False
+        # Persistent stream (opened on first listen, kept open)
+        self._stream: sd.InputStream | None = None
+        self._chunk_size: int = int(self.WHISPER_RATE * 0.1)
+
+    # ── VAD + capture ─────────────────────────────────────────────────────────
+    def calibrate(self) -> None:
+        """Measure ambient noise for 1 second to set the VAD threshold."""
+        if self._calibrated or self.state.microphone is None:
+            return
+        self._calibrated = True
+        print("🔊  Calibrating for ambient noise (1 second) — stay quiet …")
+        try:
+            audio = sd.rec(
+                self.WHISPER_RATE,   # 1 second
+                samplerate=self.WHISPER_RATE,
+                channels=1,
+                dtype="float32",
+                device=self._device_index,
+            )
+            sd.wait()
+            rms = float(np.sqrt(np.mean(audio ** 2)))
+            # Set threshold at 3x ambient RMS (speech is ~10-50x ambient)
+            self._noise_level = max(rms * 3.0, 0.003)
+            log.info(
+                "Calibration done. Ambient RMS=%.4f, VAD threshold=%.4f",
+                rms, self._noise_level,
+            )
+            print(f"✅  Calibrated. Noise floor: {rms:.4f}, "
+                  f"Speech threshold: {self._noise_level:.4f}\n")
+        except Exception as exc:
+            log.warning("Calibration failed: %s — using default threshold.", exc)
+            print("⚠️   Calibration failed — using default threshold.\n")
+
+    def _open_stream(self) -> bool:
+        """Open a persistent InputStream. Call once; reuse across all phrases."""
+        if self._stream is not None:
+            return True
+        try:
+            CHUNK = int(self.WHISPER_RATE * 0.1)
+            self._stream = sd.InputStream(
+                samplerate=self.WHISPER_RATE,
+                channels=1,
+                dtype="float32",
+                blocksize=CHUNK,
+                device=self._device_index,
+            )
+            self._stream.start()
+            self._chunk_size = CHUNK
+            log.debug("Persistent audio stream opened.")
+            return True
+        except Exception as exc:
+            log.warning("Could not open audio stream: %s", exc)
+            self._stream = None
+            return False
+
+    def close_stream(self) -> None:
+        """Close the persistent stream (called on shutdown)."""
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+
+    def _record_phrase(self) -> np.ndarray | None:
+        """
+        Record one phrase from the persistent stream.
+        Waits for VAD onset, records until silence, returns float32 array.
+        No stream open/close overhead — the stream stays open between calls.
+        """
+        if not self._open_stream():
+            return None
+
+        MAX_SILENCE_CHUNKS = int(self.cfg.mic_pause_threshold / 0.1)
+        MAX_PHRASE_CHUNKS = int(self.cfg.mic_phrase_timeout / 0.1)
+
+        frames: list[np.ndarray] = []
+        silence_count = 0
+        speaking = False
+
+        try:
+            while True:
+                chunk, overflowed = self._stream.read(self._chunk_size)
+                if overflowed:
+                    log.debug("Audio buffer overflow — stream too slow.")
+                rms = float(np.sqrt(np.mean(chunk ** 2)))
+
+                if rms > self._noise_level:
+                    if not speaking:
+                        speaking = True
+                        log.debug("Speech start (RMS=%.4f)", rms)
+                    frames.append(chunk.copy())
+                    silence_count = 0
+                elif speaking:
+                    frames.append(chunk.copy())
+                    silence_count += 1
+                    if silence_count >= MAX_SILENCE_CHUNKS:
+                        break
+                # else: pre-speech silence — don't record, keep looping
+
+                if len(frames) >= MAX_PHRASE_CHUNKS:
+                    break
+
+        except Exception as exc:
+            log.warning("Recording error: %s", exc)
+            # Stream may be broken; close so it reopens next call
+            self.close_stream()
+            return None
+
+        if not frames:
+            return None
+
+        audio = np.concatenate(frames, axis=0).flatten()
+        log.debug("Recorded %.2fs (%d frames)", len(audio) / self.WHISPER_RATE, len(frames))
+        return audio
+
+    # ── Transcription ─────────────────────────────────────────────────────────
+    def _transcribe(self, audio: np.ndarray) -> str:
+        """Run faster-whisper on a float32 mono array."""
+        segments, _ = self.state.whisper_model.transcribe(
+            audio,
+            language=self.cfg.whisper_language,
+            beam_size=self.cfg.whisper_beam_size,
+            vad_filter=True,
+            condition_on_previous_text=False,  # no hallucination chaining
+            temperature=0.0,                   # greedy decoding (faster, deterministic)
+        )
+        text = " ".join(seg.text for seg in segments).strip()
+        log.debug("Whisper → %r", text)
+        return text
+
+    def listen_once(self) -> str | None:
+        """
+        Wait for speech, record it, transcribe it.
+        Returns transcription string or None if nothing heard.
+        """
+        if self.state.microphone is None:
+            log.error("listen_once called but no audio device is available.")
+            return None
+
+        if not self._calibrated:
+            self.calibrate()
+
+        audio = self._record_phrase()
+        if audio is None or len(audio) == 0:
+            return None
+
+        # Show a visual indicator that transcription is in progress
+        print("⏳  Transcribing …", end="\r", flush=True)
+        try:
+            result = self._transcribe(audio)
+            print(" " * 20, end="\r", flush=True)  # clear indicator
+            return result
+        except Exception as exc:
+            log.warning("Transcription error: %s", exc)
+            return None
+
+    # Keep transcribe_audio_data for the --test-mic command which uses sr.AudioData
+    def transcribe_audio_data(self, audio: "sr.AudioData") -> str:
+        """Convert sr.AudioData → transcribed string (used by test-mic only)."""
+        raw = audio.get_wav_data()
+        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        return self._transcribe(arr)
+
+    # Common Whisper mishearings of "Jarvis" and wake phrases
+    _WAKE_MISHEARS: tuple[str, ...] = (
+        "travis", "ferris", "service", "davis", "harris", "paris",
+        "boris", "norris", "morris", "mavis", "elvis", "axis",
+        "hey service", "hey travis", "ok travis", "ok service",
+        "chassis", "harvest", "cargoes", "jarvis.",
+    )
+
+    def contains_wake_word(self, text: str) -> tuple[bool, str]:
+        """
+        Return (found, remaining_text_after_wake_word).
+
+        Detection strategy (in order):
+          1. Exact substring match for any configured wake word
+          2. Fuzzy match of the FIRST word(s) against wake words
+             (catches Whisper mishearing "Jarvis" as "Travis" etc.)
+          3. Known mishear list as a final safety net
+        """
+        if not text or not text.strip():
+            return False, text
+
+        low = text.lower().strip()
+        # Strip leading punctuation Whisper sometimes adds
+        low = low.lstrip(".,!?- ")
+
+        # ── Strategy 1: exact substring ───────────────────────────────────────
+        for ww in sorted(self.cfg.wake_words, key=len, reverse=True):
+            if low.startswith(ww):
+                rest = low[len(ww):].strip(" ,.!?")
+                log.debug("Wake word exact-start: %r", ww)
+                return True, rest
+            if ww in low:
+                idx = low.index(ww) + len(ww)
+                rest = low[idx:].strip(" ,.!?")
+                log.debug("Wake word exact-mid: %r", ww)
+                return True, rest
+
+        # ── Strategy 2: fuzzy match on the first 1-3 words ───────────────────
+        words = low.split()
+        for n in (3, 2, 1):
+            if len(words) < n:
+                continue
+            candidate = " ".join(words[:n])
+            for ww in self.cfg.wake_words:
+                score = fuzz.ratio(candidate, ww)
+                if score >= 75:
+                    rest = " ".join(words[n:]).strip(" ,.!?")
+                    log.info(
+                        "Wake word fuzzy match: %r ~ %r (score=%d)",
+                        candidate, ww, score
+                    )
+                    return True, rest
+
+        # ── Strategy 3: known mishear list ────────────────────────────────────
+        for mishear in self._WAKE_MISHEARS:
+            if low.startswith(mishear):
+                rest = low[len(mishear):].strip(" ,.!?")
+                log.info("Wake word mishear caught: %r → jarvis", mishear)
+                return True, rest
+
+        return False, text
