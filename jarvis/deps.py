@@ -21,6 +21,7 @@ import ctypes
 import datetime
 import fnmatch
 import glob
+import hashlib
 import json
 import logging
 import math
@@ -219,9 +220,9 @@ if not _HAS_WIN32:
 
 __all__ = [
     # stdlib
-    'argparse', 'asyncio', 'ctypes', 'datetime', 'fnmatch', 'glob', 'json',
-    'logging', 'math', 'os', 'pathlib', 'platform', 'queue', 're', 'shutil',
-    'signal', 'socket', 'subprocess', 'sys', 'tempfile', 'textwrap',
+    'argparse', 'asyncio', 'ctypes', 'datetime', 'fnmatch', 'glob', 'hashlib',
+    'json', 'logging', 'math', 'os', 'pathlib', 'platform', 'queue', 're',
+    'shutil', 'signal', 'socket', 'subprocess', 'sys', 'tempfile', 'textwrap',
     'threading', 'time', 'traceback', 'uuid', 'warnings',
     'dataclass', 'field', 'Any', 'Callable', 'Optional',
     # third-party (guaranteed importable -- program exits early otherwise)

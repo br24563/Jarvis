@@ -39,6 +39,9 @@ class Settings:
     tts_cache_dir: pathlib.Path = field(
         default_factory=lambda: pathlib.Path.home() / ".jarvis" / "tts_cache"
     )
+    # Max number of cached TTS clips kept on disk; least-recently-used
+    # (by file mtime) are evicted once this is exceeded.
+    tts_cache_max_files: int = 500
 
     # ── Behaviour ─────────────────────────────────────────────────────────────
     always_listen: bool = False               # skip wake-word detection

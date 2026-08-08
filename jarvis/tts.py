@@ -3,8 +3,23 @@ two-tier (memory + disk) cache so repeated phrases are instant.
 """
 from __future__ import annotations
 
-from .deps import edge_tts, pygame, asyncio, threading, time, re, pathlib, log
+from .deps import edge_tts, pygame, asyncio, threading, time, re, pathlib, hashlib, log
 from .models import JarvisState
+
+
+def _tts_cache_key(text: str) -> str:
+    """
+    Stable, process-independent cache filename for a TTS phrase.
+
+    Uses hashlib rather than the builtin hash() — Python randomizes str
+    hashing per-process by default (PYTHONHASHSEED), so hash(text) used to
+    produce a different filename every run and the on-disk cache never hit
+    across restarts. hashlib.sha256 is deterministic across processes and
+    machines, so the same phrase always maps to the same file.
+    """
+    slug = re.sub(r"[^a-z0-9]", "_", text.lower())[:60]
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return f"{slug}_{digest}.mp3"
 
 
 class TTSEngine:
@@ -21,9 +36,27 @@ class TTSEngine:
 
     # ── Internal helpers ───────────────────────────────────────────────────────
     def _cache_path(self, text: str) -> pathlib.Path:
-        slug = re.sub(r"[^a-z0-9]", "_", text.lower())[:60]
-        key = f"{slug}_{abs(hash(text)) & 0xFFFF:04x}.mp3"
-        return self.cfg.tts_cache_dir / key
+        return self.cfg.tts_cache_dir / _tts_cache_key(text)
+
+    def _prune_disk_cache(self) -> None:
+        """
+        Keep at most `tts_cache_max_files` clips on disk, evicting the
+        least-recently-used ones first (by mtime — see the `.touch()` calls
+        on cache hits below). Without this, a cache that never expired old
+        entries (because every restart used to produce fresh, never-reused
+        filenames — see _tts_cache_key) would grow without bound.
+        """
+        try:
+            limit = self.cfg.tts_cache_max_files
+            files = sorted(
+                self.cfg.tts_cache_dir.glob("*.mp3"),
+                key=lambda p: p.stat().st_mtime,
+            )
+            excess = len(files) - limit
+            for f in files[:max(0, excess)]:
+                f.unlink(missing_ok=True)
+        except Exception as exc:
+            log.debug("TTS cache prune failed: %s", exc)
 
     async def _synthesize(self, text: str, out_path: pathlib.Path) -> None:
         communicate = edge_tts.Communicate(
@@ -60,6 +93,7 @@ class TTSEngine:
                 p = self._mem_cache[text]
                 if p.exists():
                     log.debug("TTS memory cache hit.")
+                    p.touch(exist_ok=True)  # bump mtime for LRU eviction
                     self._play_file(p)
                     return
                 else:
@@ -68,6 +102,7 @@ class TTSEngine:
             # Disk cache check
             if cache and cached.exists():
                 log.debug("TTS disk cache hit: %s", cached.name)
+                cached.touch(exist_ok=True)  # bump mtime for LRU eviction
                 self._mem_cache[text] = cached
                 self._play_file(cached)
                 return
@@ -77,6 +112,7 @@ class TTSEngine:
                 asyncio.run(self._synthesize(text, out))
                 if cache:
                     self._mem_cache[text] = out
+                    self._prune_disk_cache()
                 self._play_file(out)
             except Exception as exc:
                 log.error("TTS synthesis failed: %s", exc)

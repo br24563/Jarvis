@@ -57,6 +57,14 @@ class JarvisState:
     # to run: (command, args) awaiting the user's next utterance as a
     # yes/no confirmation. See Dispatcher.dispatch().
     pending_confirmation: tuple[Command, list[str]] | None = None
+    # Guard the read-modify-write cycles on `timers` / the reminder cache —
+    # both are touched by the main thread (command handlers) AND the
+    # background monitor threads in timers.py concurrently. Without these,
+    # two overlapping updates can silently lose one (e.g. a newly-added
+    # reminder disappearing because a concurrent "mark as fired" save
+    # overwrote it with a stale snapshot).
+    timers_lock: threading.Lock = field(default_factory=threading.Lock)
+    reminders_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def register(self, cmd: Command) -> None:
         """Add a command to the registry."""

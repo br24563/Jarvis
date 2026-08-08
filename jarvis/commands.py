@@ -762,8 +762,9 @@ def cmd_timer_set(state: JarvisState, args: list[str]) -> str:
         return "I couldn't parse the duration. Try: set timer 5 minutes."
 
     end_time = time.time() + secs
-    timer_id = len(state.timers) + 1
-    state.timers.append({"id": timer_id, "end": end_time, "duration": secs, "fired": False})
+    with state.timers_lock:
+        timer_id = len(state.timers) + 1
+        state.timers.append({"id": timer_id, "end": end_time, "duration": secs, "fired": False})
 
     h, rem = divmod(secs, 3600)
     m, s = divmod(rem, 60)
@@ -778,7 +779,8 @@ def cmd_timer_set(state: JarvisState, args: list[str]) -> str:
 
 
 def cmd_timer_list(state: JarvisState, args: list[str]) -> str:
-    active = [t for t in state.timers if not t["fired"]]
+    with state.timers_lock:
+        active = [t for t in state.timers if not t["fired"]]
     if not active:
         return "No active timers."
     now = time.time()
@@ -792,18 +794,19 @@ def cmd_timer_list(state: JarvisState, args: list[str]) -> str:
 
 
 def cmd_timer_cancel(state: JarvisState, args: list[str]) -> str:
-    if args and args[0].isdigit():
-        tid = int(args[0])
+    with state.timers_lock:
+        if args and args[0].isdigit():
+            tid = int(args[0])
+            for t in state.timers:
+                if t["id"] == tid:
+                    t["fired"] = True
+                    return f"Timer #{tid} cancelled."
+            return f"Timer #{tid} not found."
+        # Cancel all
+        count = sum(1 for t in state.timers if not t["fired"])
         for t in state.timers:
-            if t["id"] == tid:
-                t["fired"] = True
-                return f"Timer #{tid} cancelled."
-        return f"Timer #{tid} not found."
-    # Cancel all
-    count = sum(1 for t in state.timers if not t["fired"])
-    for t in state.timers:
-        t["fired"] = True
-    return f"Cancelled {count} active timer(s)."
+            t["fired"] = True
+        return f"Cancelled {count} active timer(s)."
 
 
 def cmd_stopwatch_start(state: JarvisState, args: list[str]) -> str:
@@ -1038,7 +1041,8 @@ def cmd_ask_ai(state: JarvisState, args: list[str]) -> str:
     if not state.settings.ai_enabled:
         return (
             "AI integration is disabled. "
-            'Say "enable ai" to turn it on, then make sure Ollama is running.'
+            'Say "enable ai" to turn it on, then make sure your AI endpoint '
+            "(Ollama, or another OpenAI-compatible server) is running."
         )
     if not args:
         return "What would you like to ask the AI?"
@@ -1066,11 +1070,41 @@ def cmd_ask_ai(state: JarvisState, args: list[str]) -> str:
         )
         resp.raise_for_status()
         data = resp.json()
-        return data.get("message", {}).get("content", "No response from AI.").strip()
     except requests.exceptions.ConnectionError:
-        return "Could not reach AI. Is Ollama running on localhost:11434?"
+        return "Could not reach the AI endpoint. Is it running?"
     except Exception as exc:
         return f"AI request failed: {exc}"
+
+    return _extract_ai_reply(data)
+
+
+def _extract_ai_reply(data: dict) -> str:
+    """
+    Pull the reply text out of either shape of chat response, since
+    ai_base_url may point at Ollama's native API or at any other
+    OpenAI-compatible server (LM Studio, vLLM, llama.cpp server, the real
+    OpenAI API, etc.):
+
+      Ollama  /api/chat:          {"message": {"content": "..."}}
+      OpenAI-compatible /chat/completions:
+                                   {"choices": [{"message": {"content": "..."}}]}
+                                   (or, for older completion-style APIs,
+                                   {"choices": [{"text": "..."}]})
+    """
+    message = data.get("message")
+    if isinstance(message, dict) and message.get("content"):
+        return message["content"].strip()
+
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+        if isinstance(first, dict):
+            msg = first.get("message")
+            content = (msg.get("content") if isinstance(msg, dict) else None) or first.get("text")
+            if content:
+                return content.strip()
+
+    return "No response from AI."
 
 
 def cmd_enable_ai(state: JarvisState, args: list[str]) -> str:
@@ -1484,16 +1518,17 @@ def cmd_reminder_set(state: JarvisState, args: list[str]) -> str:
             "'set a reminder for 2:25pm to take medication'"
         )
 
-    reminders = _get_reminders(state)
-    rid = max((r["id"] for r in reminders), default=0) + 1
-    reminder = {
-        "id": rid,
-        "message": message,
-        "time": target.isoformat(),
-        "fired": False,
-    }
-    reminders.append(reminder)
-    _put_reminders(state, reminders)
+    with state.reminders_lock:
+        reminders = _get_reminders(state)
+        rid = max((r["id"] for r in reminders), default=0) + 1
+        reminder = {
+            "id": rid,
+            "message": message,
+            "time": target.isoformat(),
+            "fired": False,
+        }
+        reminders.append(reminder)
+        _put_reminders(state, reminders)
 
     time_str = target.strftime("%I:%M %p")
     date_str = "" if target.date() == datetime.date.today() else f" on {target.strftime('%A')}"
@@ -1501,8 +1536,9 @@ def cmd_reminder_set(state: JarvisState, args: list[str]) -> str:
 
 
 def cmd_reminder_list(state: JarvisState, args: list[str]) -> str:
-    reminders = _get_reminders(state)
-    active = [r for r in reminders if not r["fired"]]
+    with state.reminders_lock:
+        reminders = _get_reminders(state)
+        active = [r for r in reminders if not r["fired"]]
     if not active:
         return "You have no active reminders."
     now = datetime.datetime.now()
@@ -1524,24 +1560,25 @@ def cmd_reminder_list(state: JarvisState, args: list[str]) -> str:
 
 
 def cmd_reminder_cancel(state: JarvisState, args: list[str]) -> str:
-    reminders = _get_reminders(state)
-    if args and args[0].isdigit():
-        rid = int(args[0])
-        before = len([r for r in reminders if not r["fired"]])
+    with state.reminders_lock:
+        reminders = _get_reminders(state)
+        if args and args[0].isdigit():
+            rid = int(args[0])
+            before = len([r for r in reminders if not r["fired"]])
+            for r in reminders:
+                if r["id"] == rid:
+                    r["fired"] = True
+            after = len([r for r in reminders if not r["fired"]])
+            _put_reminders(state, reminders)
+            if before > after:
+                return f"Reminder #{rid} cancelled."
+            return f"Reminder #{rid} not found."
+        # Cancel all
+        count = sum(1 for r in reminders if not r["fired"])
         for r in reminders:
-            if r["id"] == rid:
-                r["fired"] = True
-        after = len([r for r in reminders if not r["fired"]])
+            r["fired"] = True
         _put_reminders(state, reminders)
-        if before > after:
-            return f"Reminder #{rid} cancelled."
-        return f"Reminder #{rid} not found."
-    # Cancel all
-    count = sum(1 for r in reminders if not r["fired"])
-    for r in reminders:
-        r["fired"] = True
-    _put_reminders(state, reminders)
-    return f"Cancelled {count} reminder(s)."
+        return f"Cancelled {count} reminder(s)."
 
 
 # ── §11.20  Weather (live via wttr.in) ───────────────────────────────────────

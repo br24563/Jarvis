@@ -1,5 +1,36 @@
 # Changelog
 
+## [Unreleased] — P1 fixes
+
+- **TTS disk cache now survives process restarts.** `TTSEngine._cache_path()`
+  keyed cache files with the builtin `hash(text)`, which Python randomizes
+  per-process by default (`PYTHONHASHSEED`) — so the same phrase got a
+  different filename every run and the on-disk cache never actually hit
+  across restarts, contrary to the README's "cached to disk so repeat
+  phrases are instant" claim. Replaced with a stable `hashlib.sha256`-based
+  key (`_tts_cache_key()`). Also added a `tts_cache_max_files` setting
+  (default 500) with LRU-by-mtime eviction, since the old bug meant stale
+  cache files never got cleaned up and would otherwise grow unbounded now
+  that the cache actually persists.
+- **Fixed a lost-update race on timers and reminders.** The background
+  `_timer_monitor` / `_reminder_monitor` threads and the main-thread
+  `cmd_timer_*` / `cmd_reminder_*` handlers both did read-modify-write
+  cycles on the same shared list/cache with no synchronisation — two
+  overlapping writes could silently drop a newly-added timer/reminder or a
+  cancellation. Added `JarvisState.timers_lock` / `reminders_lock` and wrapped
+  every read-modify-write site (both command handlers and the monitor
+  threads) in the appropriate lock. Verified with a 100-thread concurrent
+  stress test (`tests/test_p1_fixes.py`) that previously would have lost
+  updates and now doesn't.
+- **AI fallback now actually supports OpenAI-compatible endpoints**, not
+  just Ollama, as the README already claimed. `cmd_ask_ai`'s response
+  parsing only understood Ollama's `/api/chat` shape
+  (`{"message": {"content": ...}}`) and would silently return "No response
+  from AI." against a real OpenAI-compatible server. New `_extract_ai_reply()`
+  helper also understands the `{"choices": [{"message": {"content": ...}}]}`
+  shape (and the older `{"choices": [{"text": ...}]}` completion shape).
+- Added `tests/test_p1_fixes.py` and `tests/test_ai_fallback.py`.
+
 ## [Unreleased] — P0 security/safety fixes
 
 - **Dangerous commands now require explicit confirmation.** Previously
