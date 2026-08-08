@@ -466,7 +466,8 @@ def register_all_commands(state: JarvisState) -> None:
 
     reg(name="run command", handler=cmd_run_command,
         prefix=("run command", "execute", "shell"),
-        category="system")
+        category="system", dangerous=True,
+        description="Run an arbitrary shell command. Requires confirmation.")
 
     reg(name="wifi status", handler=cmd_wifi_status,
         aliases=("wifi", "wireless status", "wifi info"),

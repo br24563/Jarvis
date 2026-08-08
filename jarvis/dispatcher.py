@@ -52,13 +52,35 @@ class Dispatcher:
             len(exact), len(prefix_list), len(fuzzy_candidates),
         )
 
+    # Phrases treated as "yes" when confirming a pending dangerous command.
+    # Exact match only (after stripping punctuation) — anything else, an
+    # unrelated new command, silence, or a misheard phrase, cancels.
+    _AFFIRMATIVE = frozenset({
+        "yes", "yeah", "yep", "yup", "confirm", "confirmed",
+        "do it", "go ahead", "proceed", "affirmative", "sure",
+    })
+
     # ── Main dispatch ──────────────────────────────────────────────────────────
     def dispatch(self, text: str) -> str:
         """
         Dispatch *text* to a command handler.
         Returns the response string (never raises).
         """
-        query = text.strip().lower()
+        query = text.strip().lower().strip(" .!?")
+
+        # ── Pending confirmation for a dangerous command ────────────────────────
+        # A dangerous command's first invocation only *stages* it (see
+        # _invoke); the very next utterance must be an explicit "yes" or it
+        # is cancelled. This intentionally consumes the turn even if it
+        # looks like an unrelated command — a fixed, unambiguous
+        # confirmation window is safer than trying to guess intent.
+        if self.state.pending_confirmation is not None:
+            cmd, args = self.state.pending_confirmation
+            self.state.pending_confirmation = None
+            if query in self._AFFIRMATIVE:
+                return self._run(cmd, args)
+            return f'Cancelled "{cmd.name}".'
+
         exact = self._exact
         prefix_list = self._prefix_list
 
@@ -114,11 +136,21 @@ class Dispatcher:
         )
 
     def _invoke(self, cmd: Command, original: str, args: list[str]) -> str:
-        """Call the handler with safety wrapper."""
+        """
+        Entry point from dispatch(). Dangerous commands are staged for
+        confirmation instead of run immediately; everything else runs now.
+        """
         if cmd.dangerous and self.state.settings.confirm_dangerous:
-            log.warning("Dangerous command '%s' – skipping confirmation in voice mode", cmd.name)
-            # In a real deployment you'd prompt; we just log and proceed.
+            self.state.pending_confirmation = (cmd, args)
+            log.info("Staged dangerous command '%s' pending confirmation.", cmd.name)
+            return (
+                f'Are you sure you want to "{cmd.name}"? '
+                'Say "yes" to confirm, or anything else to cancel.'
+            )
+        return self._run(cmd, args)
 
+    def _run(self, cmd: Command, args: list[str]) -> str:
+        """Actually call the handler. Never raises."""
         try:
             result = cmd.handler(self.state, args)
             return result or ""

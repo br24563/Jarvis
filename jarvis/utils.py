@@ -592,14 +592,33 @@ def _open_application(name_or_exe: str) -> tuple[bool, str]:
     Launch an application by best-effort name across platforms.
     Handles multi-word commands like "libreoffice --writer".
     Returns (success, message_detail).
+
+    SECURITY: name_or_exe may be raw user-supplied text (a voice
+    transcript or typed command that didn't match a known app in
+    _APP_MAP). This function must never hand it to a shell — always use
+    list-argument subprocess calls (the default shell=False) so that
+    characters like `&&`, `;`, `|`, backticks etc. are treated as a
+    literal (and almost certainly invalid) program name/arguments
+    instead of being interpreted by a shell.
     """
+    parts = name_or_exe.split()
+    if not parts:
+        return False, name_or_exe
     try:
         if IS_WINDOWS:
-            subprocess.Popen(name_or_exe, shell=True)
-            return True, name_or_exe
+            exe = shutil.which(parts[0])
+            if exe:
+                subprocess.Popen([exe] + parts[1:])
+                return True, name_or_exe
+            # os.startfile resolves via the Windows "App Paths" / file
+            # association registry — no shell involved.
+            try:
+                os.startfile(parts[0])  # type: ignore[attr-defined]
+                return True, name_or_exe
+            except OSError:
+                return False, name_or_exe
         if IS_LINUX:
             # Split so "libreoffice --writer" becomes ["libreoffice", "--writer"]
-            parts = name_or_exe.split()
             exe = shutil.which(parts[0]) or shutil.which(parts[0].lower())
             if exe:
                 subprocess.Popen([exe] + parts[1:],
@@ -608,19 +627,28 @@ def _open_application(name_or_exe: str) -> tuple[bool, str]:
                 return True, name_or_exe
             # gtk-launch: works for installed .desktop entries
             if shutil.which("gtk-launch"):
-                rc, _, _ = _run_shell(f"gtk-launch {parts[0]}")
+                rc = subprocess.run(
+                    ["gtk-launch", parts[0]],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                ).returncode
                 if rc == 0:
                     return True, name_or_exe
             # snap run
             if shutil.which("snap"):
-                rc, _, _ = _run_shell(f"snap run {parts[0]}")
+                rc = subprocess.run(
+                    ["snap", "run", parts[0]],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                ).returncode
                 if rc == 0:
                     return True, name_or_exe
             # flatpak run (search installed apps for partial name match)
             if shutil.which("flatpak"):
-                rc, out, _ = _run_shell("flatpak list --app --columns=application")
-                if rc == 0:
-                    for app_id in out.splitlines():
+                listing = subprocess.run(
+                    ["flatpak", "list", "--app", "--columns=application"],
+                    capture_output=True, text=True,
+                )
+                if listing.returncode == 0:
+                    for app_id in listing.stdout.splitlines():
                         if parts[0].lower() in app_id.lower():
                             subprocess.Popen(["flatpak", "run", app_id],
                                              stdout=subprocess.DEVNULL,
@@ -628,7 +656,9 @@ def _open_application(name_or_exe: str) -> tuple[bool, str]:
                             return True, app_id
             return False, name_or_exe
         if IS_MACOS:
-            rc, _, _ = _run_shell(f'open -a "{name_or_exe}"')
+            rc = subprocess.run(
+                ["open", "-a", name_or_exe], capture_output=True,
+            ).returncode
             return rc == 0, name_or_exe
     except Exception as exc:
         log.debug("Open application '%s' failed: %s", name_or_exe, exc)

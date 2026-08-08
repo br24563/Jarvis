@@ -53,6 +53,10 @@ class JarvisState:
     _reminders_loaded: bool = False
     _temp_files: list[pathlib.Path] = field(default_factory=list)
     _indexes_dirty: bool = True
+    # Set by Dispatcher._invoke() when a `dangerous=True` command is about
+    # to run: (command, args) awaiting the user's next utterance as a
+    # yes/no confirmation. See Dispatcher.dispatch().
+    pending_confirmation: tuple[Command, list[str]] | None = None
 
     def register(self, cmd: Command) -> None:
         """Add a command to the registry."""

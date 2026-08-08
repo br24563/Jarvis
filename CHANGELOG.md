@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased] — P0 security/safety fixes
+
+- **Dangerous commands now require explicit confirmation.** Previously
+  `settings.confirm_dangerous` existed but `Dispatcher._invoke()` never
+  actually enforced it — shutdown, restart, recursive file deletion, kill
+  process, and clear-all-notes ran instantly on a single (possibly
+  misheard) phrase. `Dispatcher.dispatch()` now stages any `dangerous=True`
+  command and requires an explicit "yes"/"confirm" as the very next
+  utterance; anything else (including an unrelated new command) cancels it.
+  See `JarvisState.pending_confirmation`.
+- **`run command` / `execute` / `shell` is now flagged `dangerous=True`.**
+  It runs arbitrary shell text via `subprocess.run(shell=True)` and
+  previously had no safety gate at all — reachable by simply typing or
+  saying "shell <command>". It now goes through the same confirmation gate
+  as above.
+- **Removed `shell=True` from the "open app" fallback path.**
+  `_open_application()` receives raw user text whenever the requested app
+  isn't in the known `_APP_MAP`, and was passing it straight to
+  `subprocess.Popen(name_or_exe, shell=True)` on Windows (and a narrower
+  shell-interpolated path on Linux via `gtk-launch`/`snap`) — shell
+  metacharacters like `&&` would be interpreted rather than treated as an
+  invalid program name. Rewritten to use list-argument subprocess calls
+  (`shell=False`, the default) throughout, with `os.startfile()` as the
+  Windows fallback for apps not found via `PATH`.
+- Added `tests/test_p0_fixes.py` covering all three fixes.
+
 ## [1.1.0] — Repository restructure
 
 - Split the single 5,000-line `jarvis1.1.py` script into a proper `jarvis/`
