@@ -16,6 +16,7 @@ from __future__ import annotations
 # §0  Standard-library imports (sorted, no third-party here)
 # ──────────────────────────────────────────────────────────────────────────────
 import argparse
+import ast
 import asyncio
 import ctypes
 import datetime
@@ -220,10 +221,11 @@ if not _HAS_WIN32:
 
 __all__ = [
     # stdlib
-    'argparse', 'asyncio', 'ctypes', 'datetime', 'fnmatch', 'glob', 'hashlib',
-    'json', 'logging', 'math', 'os', 'pathlib', 'platform', 'queue', 're',
-    'shutil', 'signal', 'socket', 'subprocess', 'sys', 'tempfile', 'textwrap',
-    'threading', 'time', 'traceback', 'uuid', 'warnings',
+    'argparse', 'ast', 'asyncio', 'ctypes', 'datetime', 'fnmatch', 'glob',
+    'hashlib', 'json', 'logging', 'math', 'os', 'pathlib', 'platform',
+    'queue', 're', 'shutil', 'signal', 'socket', 'subprocess', 'sys',
+    'tempfile', 'textwrap', 'threading', 'time', 'traceback', 'uuid',
+    'warnings',
     'dataclass', 'field', 'Any', 'Callable', 'Optional',
     # third-party (guaranteed importable -- program exits early otherwise)
     'sr', 'WhisperModel', 'edge_tts', 'pygame', 'sd', 'sf', 'np',

@@ -1,5 +1,35 @@
 # Changelog
 
+## [Unreleased] — P2 fixes
+
+- **Replaced the `eval()`-based calculator with a safe AST evaluator.**
+  `cmd_calculate` previously called `eval()` (with an empty `__builtins__`
+  and a letter-blocking regex as the only guards) to evaluate arithmetic
+  typed or spoken by the user. New `_safe_calc()` / `_safe_calc_eval()`
+  parse the expression with `ast.parse(..., mode="eval")` and walk the
+  resulting tree by hand, allowing only numeric literals, `+ - * / // % **`,
+  unary `+`/`-`, parentheses, and a single-argument `sqrt(x)` call — there
+  is no `eval`/`exec` call anywhere in the path, so there is no sandbox to
+  escape from regardless of how the input string is built. Verified against
+  several classic eval-sandbox-escape payloads
+  (`__import__('os').system(...)`, `().__class__.__bases__[0]`, etc.) in
+  `tests/test_p2_fixes.py` — all rejected without executing.
+- **Fixed "square root of X" always failing inside `cmd_calculate`.** The
+  old code replaced the phrase with the bare text `math.sqrt` (no
+  parentheses, no argument), so "square root of 16" became the invalid
+  expression `math.sqrt 16` and silently fell through to "Could not
+  evaluate" every time — reachable via e.g. "calculate square root of 16".
+  The phrase is now captured into a proper `sqrt(16)` call before any other
+  substitution runs.
+- **URL query strings are now percent-encoded.** `cmd_search_web`,
+  `cmd_youtube`, `cmd_maps`, `cmd_translate`, `cmd_news`, `cmd_weather`, and
+  `cmd_wikipedia` built query strings with plain `"+".join(args)`, so
+  punctuation in a query (`&`, `#`, `%`, etc.) could produce a malformed
+  URL or inject an unintended extra query parameter. New shared
+  `_url_query()` helper uses `urllib.parse.quote_plus`; Wikipedia keeps its
+  `_`-for-spaces convention via `urllib.parse.quote(..., safe="_")`.
+- Added `tests/test_p2_fixes.py`.
+
 ## [Unreleased] — P1 fixes
 
 - **TTS disk cache now survives process restarts.** `TTSEngine._cache_path()`

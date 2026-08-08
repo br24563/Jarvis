@@ -364,10 +364,22 @@ def cmd_cancel_shutdown(state: JarvisState, args: list[str]) -> str:
 
 # ── §11.6  Web & Search ───────────────────────────────────────────────────────
 
+def _url_query(text: str) -> str:
+    """
+    Percent-encode text for use as a URL query-string value (spaces become
+    '+'; characters with special meaning in a URL — '&', '#', '%', '?',
+    etc. — are escaped). Building query strings with plain "+".join(args)
+    let a query containing one of those characters produce a malformed
+    URL, or inject an unintended extra query parameter.
+    """
+    import urllib.parse
+    return urllib.parse.quote_plus(text)
+
+
 def cmd_search_web(state: JarvisState, args: list[str]) -> str:
     if not args:
         return "What would you like to search for?"
-    query = "+".join(args)
+    query = _url_query(" ".join(args))
     _open_url(f"https://www.google.com/search?q={query}")
     return f'Searching Google for "{" ".join(args)}".'
 
@@ -375,7 +387,7 @@ def cmd_search_web(state: JarvisState, args: list[str]) -> str:
 def cmd_youtube(state: JarvisState, args: list[str]) -> str:
     if not args:
         return "What should I search on YouTube?"
-    query = "+".join(args)
+    query = _url_query(" ".join(args))
     _open_url(f"https://www.youtube.com/results?search_query={query}")
     return f'Searching YouTube for "{" ".join(args)}".'
 
@@ -393,22 +405,27 @@ def cmd_open_url(state: JarvisState, args: list[str]) -> str:
 def cmd_wikipedia(state: JarvisState, args: list[str]) -> str:
     if not args:
         return "What topic should I look up on Wikipedia?"
-    query = "_".join(args)
-    _open_url(f"https://en.wikipedia.org/wiki/{query}")
+    import urllib.parse
+    title = "_".join(args)
+    # Wikipedia titles use '_' for spaces in the URL path; keep that
+    # literal but percent-encode anything else that could break the URL
+    # (&, #, %, non-ASCII characters, etc.).
+    encoded = urllib.parse.quote(title, safe="_")
+    _open_url(f"https://en.wikipedia.org/wiki/{encoded}")
     return f'Opening Wikipedia for "{" ".join(args)}".'
 
 
 def cmd_weather(state: JarvisState, args: list[str]) -> str:
     location = " ".join(args) if args else "my location"
-    query = "+".join(location.split())
-    _open_url(f"https://www.google.com/search?q=weather+{query}")
+    query = _url_query(f"weather {location}")
+    _open_url(f"https://www.google.com/search?q={query}")
     return f"Opening weather for {location}."
 
 
 def cmd_maps(state: JarvisState, args: list[str]) -> str:
     if not args:
         return "Where would you like to navigate?"
-    query = "+".join(args)
+    query = _url_query(" ".join(args))
     _open_url(f"https://www.google.com/maps/search/{query}")
     return f'Opening Google Maps for "{" ".join(args)}".'
 
@@ -416,14 +433,14 @@ def cmd_maps(state: JarvisState, args: list[str]) -> str:
 def cmd_translate(state: JarvisState, args: list[str]) -> str:
     if not args:
         return "Please provide text to translate."
-    query = "+".join(args)
+    query = _url_query(" ".join(args))
     _open_url(f"https://translate.google.com/?q={query}")
     return f'Opening Google Translate for "{" ".join(args)}".'
 
 
 def cmd_news(state: JarvisState, args: list[str]) -> str:
     if args:
-        query = "+".join(args)
+        query = _url_query(" ".join(args))
         _open_url(f"https://news.google.com/search?q={query}")
         return f'Opening news for "{" ".join(args)}".'
     _open_url("https://news.google.com")
@@ -836,28 +853,100 @@ def cmd_stopwatch_read(state: JarvisState, args: list[str]) -> str:
 
 # ── §11.12  Math & Conversions ────────────────────────────────────────────────
 
+_SAFE_CALC_BINOPS = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.FloorDiv: lambda a, b: a // b,
+    ast.Mod: lambda a, b: a % b,
+    ast.Pow: lambda a, b: a ** b,
+}
+_SAFE_CALC_UNARYOPS = {
+    ast.UAdd: lambda a: +a,
+    ast.USub: lambda a: -a,
+}
+_SAFE_CALC_FUNCS = {
+    "sqrt": math.sqrt,
+}
+
+
+def _safe_calc_eval(node: ast.AST):
+    """Recursively evaluate one node of a parsed arithmetic expression."""
+    if isinstance(node, ast.Expression):
+        return _safe_calc_eval(node.body)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return node.value
+        raise ValueError("only numeric constants are allowed")
+    if isinstance(node, ast.BinOp):
+        op = _SAFE_CALC_BINOPS.get(type(node.op))
+        if op is None:
+            raise ValueError(f"operator {type(node.op).__name__} is not allowed")
+        return op(_safe_calc_eval(node.left), _safe_calc_eval(node.right))
+    if isinstance(node, ast.UnaryOp):
+        op = _SAFE_CALC_UNARYOPS.get(type(node.op))
+        if op is None:
+            raise ValueError(f"unary operator {type(node.op).__name__} is not allowed")
+        return op(_safe_calc_eval(node.operand))
+    if isinstance(node, ast.Call):
+        if (not isinstance(node.func, ast.Name) or node.func.id not in _SAFE_CALC_FUNCS
+                or node.keywords or len(node.args) != 1):
+            raise ValueError("only sqrt(x) is allowed as a function call")
+        return _SAFE_CALC_FUNCS[node.func.id](_safe_calc_eval(node.args[0]))
+    raise ValueError(f"unsupported expression: {type(node).__name__}")
+
+
+def _safe_calc(expr: str):
+    """
+    Evaluate a simple arithmetic expression WITHOUT eval()/exec(). Only
+    numeric literals, + - * / // % **, unary +/-, parentheses, and a
+    single-argument sqrt(...) call are permitted — parsing the text into an
+    AST first and walking it by hand (rather than eval() with a restricted
+    __builtins__) means there is no code-execution surface to escape from
+    in the first place, regardless of how the input string is constructed.
+    """
+    tree = ast.parse(expr, mode="eval")
+    return _safe_calc_eval(tree)
+
+
 def cmd_calculate(state: JarvisState, args: list[str]) -> str:
-    expr = " ".join(args)
-    # Replace natural language operators
+    original = " ".join(args)
+    expr = original
+
+    # Turn "square root of X" / "sqrt of X" into sqrt(X) *before* the other
+    # substitutions, capturing the operand into real parentheses. (The
+    # previous version replaced the phrase with the bare text "math.sqrt"
+    # with no parens or argument, so "square root of 16" became the
+    # invalid expression "math.sqrt 16" and always failed to evaluate.)
+    expr = re.sub(r"\bsquare root of\s+([\d.]+)", r"sqrt(\1)", expr, flags=re.I)
+    expr = re.sub(r"\bsqrt of\s+([\d.]+)", r"sqrt(\1)", expr, flags=re.I)
+
+    # Remaining natural-language operators
     expr = re.sub(r"\bplus\b", "+", expr, flags=re.I)
     expr = re.sub(r"\bminus\b", "-", expr, flags=re.I)
     expr = re.sub(r"\btimes\b|\bmultiplied by\b", "*", expr, flags=re.I)
     expr = re.sub(r"\bdivided by\b", "/", expr, flags=re.I)
     expr = re.sub(r"\bto the power of\b|\bpow\b|\^", "**", expr, flags=re.I)
-    expr = re.sub(r"\bsquare root of\b", "math.sqrt", expr, flags=re.I)
     expr = re.sub(r"\bpercent\b", "/100", expr, flags=re.I)
 
-    # Allowlist: only safe tokens
-    if re.search(r"[a-zA-Z_]", expr.replace("math.sqrt", "")):
-        return f'I can only evaluate numeric expressions. I got: "{" ".join(args)}"'
+    # Allowlist: only digits/operators/parens/whitespace and the literal
+    # word "sqrt" (the one function name _safe_calc understands).
+    if re.search(r"[a-zA-Z]", expr.replace("sqrt", "")):
+        return f'I can only evaluate numeric expressions. I got: "{original}"'
 
     try:
-        result = eval(expr, {"__builtins__": {}, "math": math})  # noqa: S307
-        if isinstance(result, float) and result.is_integer():
-            result = int(result)
-        return f"{' '.join(args)} = {result}"
+        result = _safe_calc(expr)
+    except ZeroDivisionError:
+        return f'Cannot divide by zero: "{original}"'
     except Exception:
-        return f'Could not evaluate: "{" ".join(args)}"'
+        return f'Could not evaluate: "{original}"'
+
+    if isinstance(result, float):
+        result_str = str(int(result)) if result.is_integer() else f"{result:.6g}"
+    else:
+        result_str = str(result)
+    return f"{original} = {result_str}"
 
 
 def cmd_convert(state: JarvisState, args: list[str]) -> str:
