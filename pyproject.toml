@@ -54,3 +54,9 @@ include = ["jarvis*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Without this, `pytest` fails with `ModuleNotFoundError: No module named
+# 'jarvis'` unless the package has separately been `pip install -e .`'d --
+# pytest does not add the repo root to sys.path on its own. This makes the
+# documented dev workflow (`pip install -r requirements-dev.txt && pytest`)
+# work as-is.
+pythonpath = ["."]
