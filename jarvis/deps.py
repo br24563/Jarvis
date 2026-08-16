@@ -96,6 +96,21 @@ def _try_import(pkg: str, import_as: str | None = None) -> Any:
         return None
 
 
+def _try_import_optional(pkg: str) -> Any:
+    """
+    Like _try_import, but for genuinely optional extras (not listed in
+    requirements.txt at all) — never added to _missing / never fatal if
+    absent, regardless of the reason (not installed, failed to import,
+    anything else).
+    """
+    import importlib
+
+    try:
+        return importlib.import_module(pkg)
+    except Exception:
+        return None
+
+
 speech_recognition = _try_import("SpeechRecognition", "speech_recognition")
 faster_whisper_mod = _try_import("faster_whisper")
 edge_tts_mod = _try_import("edge_tts")
@@ -111,6 +126,15 @@ psutil_mod = _try_import("psutil")
 pyautogui_mod = _try_import("pyautogui")
 pyperclip_mod = _try_import("pyperclip")
 rapidfuzz_mod = _try_import("rapidfuzz")
+# openwakeword is fully optional: a free, MIT-licensed, local/offline
+# wake-word detector (github.com/dscripka/openWakeWord). When present, it
+# replaces "transcribe every utterance with Whisper, then check the text
+# for the wake word" with a much cheaper continuous audio-level classifier,
+# so Whisper only runs once a wake word actually fires. When absent, Jarvis
+# falls back to the original text-matching behavior — never required, and
+# (unlike pyautogui above) never counted toward the fatal _missing list at
+# all, since it isn't in requirements.txt.
+openwakeword_mod = _try_import_optional("openwakeword")
 
 if _missing:
     print(
@@ -144,6 +168,10 @@ else:
     # Create a stub so that `import pyautogui` lines elsewhere don't NameError.
     # Any actual call goes through _pyautogui_available() which returns False.
     pyautogui = None  # type: ignore[assignment]
+
+# openwakeword: bind only if installed. All callers must go through
+# WakeWordEngine.available before relying on wake-word-model detection.
+_HAS_OPENWAKEWORD = openwakeword_mod is not None
 
 # ──────────────────────────────────────────────────────────────────────────────
 # §2b  Cross-platform OS layer — detect platform, import optional OS-specific
@@ -234,6 +262,7 @@ __all__ = [
     'speech_recognition', 'faster_whisper_mod', 'edge_tts_mod', 'pygame_mod',
     'sounddevice_mod', 'soundfile_mod', 'numpy_mod', 'requests_mod',
     'psutil_mod', 'pyautogui_mod', 'pyperclip_mod', 'rapidfuzz_mod',
+    'openwakeword_mod', '_HAS_OPENWAKEWORD',
     # platform capability flags
     'OS_NAME', 'IS_WINDOWS', 'IS_LINUX', 'IS_MACOS',
     '_HAS_WIN32', '_HAS_WINREG', '_HAS_WMCTRL', '_HAS_XDOTOOL', '_HAS_OSASCRIPT',

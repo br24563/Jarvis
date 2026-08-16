@@ -22,6 +22,20 @@ class Settings:
     mic_pause_threshold: float = 0.6          # seconds of silence = end of phrase
     mic_phrase_timeout: float = 15.0          # max phrase length
 
+    # ── Wake word (audio-level) ───────────────────────────────────────────────
+    # Uses openWakeWord (free, MIT-licensed, fully local) when installed,
+    # for continuous low-cost wake-word detection instead of running full
+    # Whisper transcription on every utterance just to check the text for
+    # the wake word. Automatically falls back to the old text-matching
+    # approach if openwakeword isn't installed — never required.
+    wakeword_model_enabled: bool = True
+    # openWakeWord ships a small set of pretrained models (hey_jarvis,
+    # alexa, hey_mycroft, hey_rhasspy) — there's no generic "any word"
+    # mode. Changing `wake_words` above does NOT retrain audio detection;
+    # pick the closest bundled model here, or leave the default.
+    wakeword_model_name: str = "hey_jarvis"
+    wakeword_threshold: float = 0.5           # 0.0-1.0; higher = fewer false triggers
+
     # ── TTS ───────────────────────────────────────────────────────────────────
     tts_voice: str = "en-US-AriaNeural"
     tts_rate: str = "+10%"

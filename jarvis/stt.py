@@ -230,6 +230,47 @@ class STTEngine:
                 pass
             self._stream = None
 
+    def listen_for_wake_word(self, wake_engine: "WakeWordEngine") -> bool:
+        """
+        Continuously read small chunks from the persistent stream and feed
+        them to `wake_engine` until its confidence score crosses
+        `settings.wakeword_threshold`, or `self.state.running` goes False
+        (clean shutdown). Returns True on detection, False on shutdown.
+
+        This is the cheap, continuous path: each iteration is one small
+        ONNX inference call on ~80ms of audio, versus the old approach of
+        running full VAD phrase-capture + Whisper transcription on every
+        utterance just to check its text for the wake word.
+        """
+        from .wakeword import FRAME_SAMPLES  # local import avoids a cycle
+
+        if not self._open_stream():
+            return False
+
+        consecutive_errors = 0
+        while self.state.running:
+            try:
+                chunk, overflowed = self._stream.read(FRAME_SAMPLES)
+                if overflowed:
+                    log.debug("Audio buffer overflow during wake-word listen.")
+                score = wake_engine.process_chunk(chunk)
+                if not wake_engine.available:
+                    # Inference failed inside the engine and it disabled
+                    # itself — nothing more we can do on this path.
+                    return False
+                if score >= self.state.settings.wakeword_threshold:
+                    log.info("Wake word detected (score=%.2f).", score)
+                    return True
+                consecutive_errors = 0
+            except Exception as exc:
+                log.debug("Wake-word listen error: %s", exc)
+                consecutive_errors += 1
+                if consecutive_errors >= 20:
+                    log.warning("Repeated wake-word listen errors; giving up for now.")
+                    return False
+                time.sleep(0.05)
+        return False
+
     def _record_phrase(self) -> np.ndarray | None:
         """
         Record one phrase from the persistent stream.

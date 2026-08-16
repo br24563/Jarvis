@@ -41,6 +41,13 @@ def _parse_args() -> argparse.Namespace:
                    help="Mic energy threshold (default 200; lower=more sensitive, e.g. 100)")
     p.add_argument("--wake-word", default=None, metavar="WORD",
                    help="Override primary wake word (default: jarvis)")
+    p.add_argument("--no-wakeword-model", action="store_true",
+                   help="Disable the openwakeword audio-level detector even if "
+                        "installed, forcing text-transcript wake-word matching")
+    p.add_argument("--wakeword-model", default=None, metavar="NAME",
+                   help="openwakeword model name (default: hey_jarvis)")
+    p.add_argument("--wakeword-threshold", default=None, type=float, metavar="FLOAT",
+                   help="Wake-word detection confidence threshold, 0.0-1.0 (default 0.5)")
     p.add_argument("--config", default=None, metavar="PATH",
                    help="Path to settings.json to load/save")
     p.add_argument("--list-mics", action="store_true",
@@ -224,6 +231,27 @@ def main() -> None:
     if args.wake_word is not None:
         ww = args.wake_word.lower().strip()
         settings.wake_words = (ww, f"hey {ww}", f"ok {ww}")
+        if args.wakeword_model is None:
+            from .wakeword import BUNDLED_MODEL_ALIASES
+            if ww not in BUNDLED_MODEL_ALIASES:
+                # openWakeWord's bundled models are wake-phrase-specific —
+                # a custom wake word with no matching model would otherwise
+                # leave the audio-level detector silently listening for
+                # "hey_jarvis" while text-matching looks for the new word.
+                # Fall back cleanly instead of leaving that mismatch.
+                settings.wakeword_model_enabled = False
+                log.info(
+                    "Custom wake word '%s' has no matching openwakeword model "
+                    "— using text-transcript wake-word matching instead. "
+                    "(Pass --wakeword-model to use a bundled model explicitly.)",
+                    ww,
+                )
+    if args.no_wakeword_model:
+        settings.wakeword_model_enabled = False
+    if args.wakeword_model is not None:
+        settings.wakeword_model_name = args.wakeword_model
+    if args.wakeword_threshold is not None:
+        settings.wakeword_threshold = args.wakeword_threshold
 
     log.info(
         "Starting %s  model=%s  device=%s  text_mode=%s  always_listen=%s",

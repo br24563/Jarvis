@@ -8,6 +8,7 @@ from .config import Settings
 from .models import JarvisState
 from .tts import TTSEngine
 from .stt import STTEngine
+from .wakeword import WakeWordEngine
 from .dispatcher import Dispatcher
 from .registry import register_all_commands
 from .timers import _timer_monitor, _reminder_monitor
@@ -25,6 +26,7 @@ class JarvisApp:
         self.dispatcher = Dispatcher(self.state)
 
         _t1 = time.monotonic()
+        self.wake_engine: WakeWordEngine | None = None
         if not settings.text_mode:
             self.stt = STTEngine(self.state)
             log.debug("STTEngine ready in %.2fs", time.monotonic() - _t1)
@@ -41,6 +43,16 @@ class JarvisApp:
                 )
                 settings.text_mode = True
                 self.stt = None  # type: ignore[assignment]
+            elif not settings.always_listen:
+                # Only needed when we're actually gating on a wake word —
+                # always_listen mode transcribes everything and has no use
+                # for wake-word detection.
+                self.wake_engine = WakeWordEngine(self.state)
+                if self.wake_engine.available:
+                    print(f"🎯  Wake-word model active: {self.wake_engine.model_name}")
+                else:
+                    print("💬  Using text-based wake-word matching (openwakeword "
+                          "not installed or disabled — see README to enable it).")
         else:
             self.stt = None  # type: ignore[assignment]
 
@@ -143,11 +155,13 @@ class JarvisApp:
     # ── Voice loop ────────────────────────────────────────────────────────────
     def _run_voice_loop(self) -> None:
         always = self.settings.always_listen
-        wake_str = (
-            "always-listening mode"
-            if always
-            else f'waiting for wake word "{self.settings.wake_words[0]}"'
-        )
+        use_wake_model = (not always) and self.wake_engine is not None and self.wake_engine.available
+        if always:
+            wake_str = "always-listening mode"
+        elif use_wake_model:
+            wake_str = f'waiting for wake word "{self.settings.wake_words[0]}" (audio-level model)'
+        else:
+            wake_str = f'waiting for wake word "{self.settings.wake_words[0]}" (transcript matching)'
         print(f"\n{'='*60}")
         print(f"  {self.settings.assistant_name} — Voice Mode ({wake_str})")
         print(f"  Ctrl-C to quit.")
@@ -163,60 +177,108 @@ class JarvisApp:
         )
         self.tts.speak(startup_msg)
 
-        consecutive_errors = 0
         print("🎙️  Listening …\n")
+        if always:
+            self._run_voice_loop_always_listen()
+        elif use_wake_model:
+            self._run_voice_loop_wake_model()
+        else:
+            self._run_voice_loop_transcript_matching()
+
+    def _run_voice_loop_always_listen(self) -> None:
+        """No wake-word gating at all — transcribe and process everything."""
+        consecutive_errors = 0
         while self.state.running:
             try:
                 text = self.stt.listen_once()
             except Exception as exc:
-                log.warning("Listen error: %s", exc)
-                consecutive_errors += 1
-                if consecutive_errors >= 5:
-                    log.error("Too many consecutive mic errors. Check your microphone.")
-                    self.tts.speak("I'm having trouble with the microphone.")
-                    time.sleep(3)
-                    consecutive_errors = 0
-                else:
-                    time.sleep(0.05)  # brief back-off to avoid CPU spin on errors
+                consecutive_errors = self._handle_listen_error(exc, consecutive_errors)
+                continue
+            if not text or len(text.strip()) < 2:
+                continue
+            consecutive_errors = 0
+            print(f"👂  Heard: {text!r}")
+            self._process(text, source="voice")
+
+    def _run_voice_loop_wake_model(self) -> None:
+        """
+        Cheap continuous audio-level wake-word detection (openWakeWord).
+        Whisper only runs for the follow-up command after a trigger, never
+        just to check whether the wake word was said.
+        """
+        while self.state.running:
+            detected = self.stt.listen_for_wake_word(self.wake_engine)
+            if not detected:
+                continue  # state.running went False, or the engine gave up
+            self.wake_engine.reset()
+            print("🎯  Wake word detected!")
+            self.tts.speak("Yes?")
+            print("🎙️  Listening for command …")
+            orig_pause = self.state.settings.mic_pause_threshold
+            self.state.settings.mic_pause_threshold = 0.6
+            try:
+                command_text = self.stt.listen_once()
+            except Exception as exc:
+                log.warning("Listen error after wake word: %s", exc)
+                command_text = None
+            finally:
+                self.state.settings.mic_pause_threshold = orig_pause
+            if command_text and command_text.strip():
+                print(f"👂  Heard: {command_text!r}")
+                self._process(command_text, source="voice")
+
+    def _run_voice_loop_transcript_matching(self) -> None:
+        """
+        Fallback used when openwakeword isn't installed/enabled: transcribe
+        every utterance with Whisper, then check the text for the wake
+        word — the original behavior, preserved so this feature is a pure
+        opt-in upgrade rather than a hard requirement.
+        """
+        consecutive_errors = 0
+        while self.state.running:
+            try:
+                text = self.stt.listen_once()
+            except Exception as exc:
+                consecutive_errors = self._handle_listen_error(exc, consecutive_errors)
                 continue
 
-            if not text or not text.strip():
-                continue
-
-            # Skip Whisper artifacts — very short outputs are usually noise
-            if len(text.strip()) < 2:
-                log.debug("Skipping likely noise: %r", text)
+            if not text or len(text.strip()) < 2:
                 continue
 
             consecutive_errors = 0
-            # Always print what Whisper heard so the user can see transcription
             print(f"👂  Heard: {text!r}")
             log.debug("Heard: %r", text)
 
-            if always:
-                self._process(text, source="voice")
-            else:
-                found, command_text = self.stt.contains_wake_word(text)
-                if found:
-                    if command_text:
-                        # Command came in the same utterance as the wake word
-                        self._process(command_text, source="voice")
-                    else:
-                        # Wake word only — prompt and do a short focused listen
-                        self.tts.speak("Yes?")
-                        print("🎙️  Listening for command …")
-                        # Tighten pause threshold for follow-up via settings
-                        orig_pause = self.state.settings.mic_pause_threshold
-                        self.state.settings.mic_pause_threshold = 0.6
-                        followup = self.stt.listen_once()
-                        self.state.settings.mic_pause_threshold = orig_pause
-                        if followup and followup.strip():
-                            print(f"👂  Follow-up: {followup!r}")
-                            self._process(followup, source="voice")
+            found, command_text = self.stt.contains_wake_word(text)
+            if found:
+                if command_text:
+                    # Command came in the same utterance as the wake word
+                    self._process(command_text, source="voice")
                 else:
-                    # Not a wake word — log it quietly so user can diagnose
-                    log.debug("No wake word detected in: %r", text)
-                    print(f"💤  (no wake word — heard: {text!r})")
+                    # Wake word only — prompt and do a short focused listen
+                    self.tts.speak("Yes?")
+                    print("🎙️  Listening for command …")
+                    orig_pause = self.state.settings.mic_pause_threshold
+                    self.state.settings.mic_pause_threshold = 0.6
+                    followup = self.stt.listen_once()
+                    self.state.settings.mic_pause_threshold = orig_pause
+                    if followup and followup.strip():
+                        print(f"👂  Follow-up: {followup!r}")
+                        self._process(followup, source="voice")
+            else:
+                log.debug("No wake word detected in: %r", text)
+                print(f"💤  (no wake word — heard: {text!r})")
+
+    def _handle_listen_error(self, exc: Exception, consecutive_errors: int) -> int:
+        log.warning("Listen error: %s", exc)
+        consecutive_errors += 1
+        if consecutive_errors >= 5:
+            log.error("Too many consecutive mic errors. Check your microphone.")
+            self.tts.speak("I'm having trouble with the microphone.")
+            time.sleep(3)
+            return 0
+        time.sleep(0.05)  # brief back-off to avoid CPU spin on errors
+        return consecutive_errors
 
     # ── Entry point ───────────────────────────────────────────────────────────
     def run(self) -> None:

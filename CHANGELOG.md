@@ -1,5 +1,38 @@
 # Changelog
 
+## [Unreleased] — Low-cost wake-word detection (openWakeWord)
+
+- **New optional wake-word engine.** Previously, voice mode always ran a
+  full VAD phrase-capture + Whisper transcription on every utterance just
+  to check the resulting text for the wake word — meaning any nearby
+  speech not directed at Jarvis still cost a full transcription. Added
+  `jarvis/wakeword.py` wrapping [openWakeWord](https://github.com/dscripka/openWakeWord)
+  (free, MIT-licensed, fully local/offline, no account or API key), which
+  ships a pretrained `hey_jarvis` model. When installed, `STTEngine.listen_for_wake_word()`
+  continuously scans small (~80ms) audio chunks through a cheap ONNX
+  classifier, and Whisper only runs once a wake word actually fires.
+- **Fully backward compatible / opt-in.** `openwakeword` is not in
+  `requirements.txt` — install it via `requirements-wakeword.txt` or the
+  `wakeword` extra (`pip install -e .[wakeword]`). Without it (or with
+  `--no-wakeword-model` / `wakeword_model_enabled=False`), Jarvis
+  automatically falls back to the original transcribe-then-match-text
+  behavior; `_run_voice_loop` now cleanly branches into three paths
+  (always-listen, wake-model, transcript-matching) rather than mixing the
+  logic together.
+- New settings: `wakeword_model_enabled`, `wakeword_model_name`
+  (default `"hey_jarvis"`), `wakeword_threshold`. New CLI flags:
+  `--no-wakeword-model`, `--wakeword-model`, `--wakeword-threshold`.
+- Added `tests/test_wakeword.py`, covering both the graceful-fallback path
+  (openwakeword absent — the default CI scenario) and the detection logic
+  itself against a fake standing in for the real package's API shape.
+- **Known limitation:** this was built and verified against a faithful
+  stand-in for openWakeWord's API (`Model(wakeword_models=[...])`,
+  `.predict()`, `.reset()`), not the real package or real microphone
+  hardware, since neither is available in the environment this was
+  developed in. The control flow, fallback behavior, and config plumbing
+  are verified; real-world detection accuracy and the exact current
+  openWakeWord API surface are not — worth a real-hardware smoke test.
+
 ## [Unreleased] — P2 fixes
 
 - **Replaced the `eval()`-based calculator with a safe AST evaluator.**

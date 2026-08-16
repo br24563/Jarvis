@@ -12,6 +12,11 @@ any OpenAI-compatible endpoint) fallback for anything it doesn't recognize.
 ## Features
 
 - **Offline speech-to-text** — faster-whisper, no audio ever leaves your machine.
+- **Low-cost wake-word detection** — [openWakeWord](https://github.com/dscripka/openWakeWord)
+  (free, MIT-licensed, fully local) continuously scans audio with a cheap
+  classifier instead of running full Whisper transcription on everything
+  said nearby; falls back automatically to transcript matching if it isn't
+  installed. See [Wake-word detection](#wake-word-detection) below.
 - **Natural TTS** — Microsoft Edge's neural voices, cached to disk so repeat
   phrases are instant.
 - **~150 built-in commands** across time/date, system info, app & window
@@ -52,6 +57,8 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 # Windows, for native window management:
 pip install -r requirements-windows.txt
+# Optional, for faster/cheaper wake-word detection (see below):
+pip install -r requirements-wakeword.txt
 ```
 
 Or as an editable package (installs the `jarvis` console command):
@@ -88,6 +95,9 @@ python -m jarvis --test-mic       # record 3s, report audio level + a test trans
 | `--mic INDEX`     | Microphone device index                                 |
 | `--sensitivity N` | Mic energy threshold (lower = more sensitive)            |
 | `--wake-word WORD`| Override the primary wake word (default `jarvis`)       |
+| `--no-wakeword-model` | Force text-transcript wake-word matching even if openwakeword is installed |
+| `--wakeword-model NAME` | openwakeword model name (default `hey_jarvis`)     |
+| `--wakeword-threshold FLOAT` | Wake-word confidence threshold, 0.0-1.0 (default `0.5`) |
 | `--config PATH`   | Path to a `settings.json` to load/save                  |
 | `--list-mics`     | List microphones and exit                                |
 | `--test-mic`      | Record 3s, report levels + transcript, then exit         |
@@ -98,6 +108,34 @@ Say the wake word ("jarvis" by default) followed by a command, e.g.
 *"Jarvis, what's the weather in Boston"* — or run with `--no-wake` to skip
 that and just talk. Settings persist to `~/.jarvis/settings.json`; logs go
 to `~/.jarvis/logs/`.
+
+## Wake-word detection
+
+By default, voice mode transcribes every utterance with Whisper and checks
+the text for the wake word — simple and dependency-free, but it means any
+nearby speech not directed at Jarvis still costs a full transcription.
+
+Installing [openWakeWord](https://github.com/dscripka/openWakeWord) (free,
+MIT-licensed, fully local/offline, no account or API key) switches to a much
+cheaper continuous audio-level classifier — it ships a pretrained
+`hey_jarvis` model, so it works out of the box with the default wake word:
+
+```bash
+pip install -r requirements-wakeword.txt
+# or: pip install -e .[wakeword]
+```
+
+With it installed, Whisper only runs once the wake word actually fires,
+rather than on every utterance. Nothing else changes — it's detected and
+used automatically. To force the old behavior (e.g. to compare, or if
+detection seems less reliable for your wake word), pass `--no-wakeword-model`
+or set `wakeword_model_enabled: false` in `settings.json`.
+
+openWakeWord's bundled pretrained models are wake-phrase-specific (there's
+no generic "any word" mode); if you set a custom `--wake-word`, audio-level
+detection won't automatically retrain for it and text-transcript matching
+will be used instead unless you also point `--wakeword-model` at one of
+openWakeWord's other bundled models (`alexa`, `hey_mycroft`, `hey_rhasspy`).
 
 ## Configuration
 
@@ -118,6 +156,7 @@ jarvis/
 ├── models.py       # Command / JarvisState — core data types
 ├── tts.py          # edge-tts synthesis + pygame playback, with caching
 ├── stt.py           # sounddevice capture + faster-whisper transcription
+├── wakeword.py       # optional openWakeWord audio-level wake-word detection
 ├── dispatcher.py    # exact → prefix → fuzzy command resolution
 ├── utils.py          # OS-level helpers (volume, power, windows, clipboard, ...)
 ├── commands.py        # ~150 command implementations

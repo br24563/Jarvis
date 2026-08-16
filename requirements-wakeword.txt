@@ -1,0 +1,11 @@
+# Optional. Free, MIT-licensed, fully local/offline wake-word detection
+# (github.com/dscripka/openWakeWord) — no account, no API key, no cloud
+# calls. Ships a pretrained "hey_jarvis" model.
+#
+# Without this, Jarvis still works fully — it falls back to transcribing
+# every utterance with Whisper and checking the text for the wake word.
+# With it, Whisper only runs once a wake word actually fires, which is
+# both lower-latency and much lower CPU usage for an always-listening
+# assistant.
+-r requirements.txt
+openwakeword>=0.6.0
