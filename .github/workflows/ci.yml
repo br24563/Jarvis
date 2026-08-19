@@ -36,3 +36,35 @@ jobs:
 
       - name: Run tests
         run: pytest --cov=jarvis --cov-report=term-missing
+
+  wakeword-integration:
+    # Runs the wake-word tests against the REAL openwakeword package
+    # (tests/test_wakeword_real.py), not the fake stand-in used by the
+    # main test job's test_wakeword.py. openwakeword isn't in
+    # requirements-dev.txt (it's a genuinely optional extra — see
+    # requirements-wakeword.txt), so this is the only place a real API
+    # mismatch between jarvis/wakeword.py and the installed package would
+    # ever get caught automatically, instead of silently degrading to the
+    # text-matching fallback for real users.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y portaudio19-dev libportaudio2
+
+      - name: Install Python dependencies (including real openwakeword)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-wakeword.txt
+          pip install pytest pytest-cov
+
+      - name: Run wake-word tests against the real package
+        run: pytest tests/test_wakeword_real.py -v

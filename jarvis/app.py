@@ -71,7 +71,14 @@ class JarvisApp:
             for phrase in _prewarm_phrases:
                 try:
                     out = self.tts._cache_path(phrase)
-                    if not out.exists():
+                    # Hold the same lock TTSEngine.speak() uses — without
+                    # it, this background thread and a concurrent speak()
+                    # call (very likely right at startup: the greeting is
+                    # spoken almost immediately) can race on _mem_cache
+                    # and on writing the same cache file.
+                    with self.state.tts_lock:
+                        if out.exists():
+                            continue
                         _asyncio.run(self.tts._synthesize(phrase, out))
                         self.tts._mem_cache[phrase] = out
                         log.debug("Pre-warmed TTS: %s", out.name)
@@ -208,8 +215,29 @@ class JarvisApp:
         """
         while self.state.running:
             detected = self.stt.listen_for_wake_word(self.wake_engine)
+
+            if not self.wake_engine.available:
+                # The engine disabled itself mid-session (an unexpected
+                # inference error — see WakeWordEngine.process_chunk).
+                # Without this check, listen_for_wake_word() would just
+                # keep returning False forever and Jarvis would silently
+                # stop responding to the wake word for the rest of the
+                # run, with no visible sign anything was wrong.
+                log.warning(
+                    "Wake-word model stopped working mid-session — "
+                    "switching to text-transcript wake-word matching "
+                    "for the rest of this run."
+                )
+                print(
+                    "\n⚠️  Wake-word model stopped working — switching to "
+                    "text-based wake-word matching.\n"
+                )
+                self._run_voice_loop_transcript_matching()
+                return
+
             if not detected:
-                continue  # state.running went False, or the engine gave up
+                continue  # state.running went False, or a transient device error
+
             self.wake_engine.reset()
             print("🎯  Wake word detected!")
             self.tts.speak("Yes?")

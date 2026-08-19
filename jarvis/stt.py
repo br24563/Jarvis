@@ -86,6 +86,16 @@ def _pick_best_sounddevice_mic() -> int | None:
 # ──────────────────────────────────────────────────────────────────────────────
 # §8  STT engine (faster-whisper + sounddevice audio capture)
 # ──────────────────────────────────────────────────────────────────────────────
+class AudioDeviceError(Exception):
+    """
+    Raised for a genuine audio-device failure (stream won't open, or a
+    read call raises) — distinct from a plain `None` return, which means
+    "no speech this cycle" (the normal, expected outcome of a VAD
+    timeout in continuous listening and should never trigger backoff).
+    Callers use this distinction to back off only on real device trouble.
+    """
+
+
 class STTEngine:
     """
     Audio capture via sounddevice (bypasses SpeechRecognition's mic layer,
@@ -245,6 +255,9 @@ class STTEngine:
         from .wakeword import FRAME_SAMPLES  # local import avoids a cycle
 
         if not self._open_stream():
+            log.warning("Could not open audio stream for wake-word listening; "
+                        "retrying shortly.")
+            time.sleep(1.0)  # avoid a tight busy-loop while the device is down
             return False
 
         consecutive_errors = 0
@@ -266,7 +279,8 @@ class STTEngine:
                 log.debug("Wake-word listen error: %s", exc)
                 consecutive_errors += 1
                 if consecutive_errors >= 20:
-                    log.warning("Repeated wake-word listen errors; giving up for now.")
+                    log.warning("Repeated wake-word listen errors; backing off.")
+                    time.sleep(1.0)
                     return False
                 time.sleep(0.05)
         return False
@@ -276,9 +290,14 @@ class STTEngine:
         Record one phrase from the persistent stream.
         Waits for VAD onset, records until silence, returns float32 array.
         No stream open/close overhead — the stream stays open between calls.
+
+        Raises AudioDeviceError on a genuine device failure (stream won't
+        open, or a read call raises) so callers can back off — as opposed
+        to returning None, which means "no speech this cycle" and should
+        loop again immediately.
         """
         if not self._open_stream():
-            return None
+            raise AudioDeviceError("could not open audio input stream")
 
         MAX_SILENCE_CHUNKS = int(self.cfg.mic_pause_threshold / 0.1)
         MAX_PHRASE_CHUNKS = int(self.cfg.mic_phrase_timeout / 0.1)
@@ -314,7 +333,7 @@ class STTEngine:
             log.warning("Recording error: %s", exc)
             # Stream may be broken; close so it reopens next call
             self.close_stream()
-            return None
+            raise AudioDeviceError(str(exc)) from exc
 
         if not frames:
             return None

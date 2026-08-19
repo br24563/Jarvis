@@ -1,5 +1,59 @@
 # Changelog
 
+## [Unreleased] — Wake-word reliability fixes (P0 + P1)
+
+Found during a follow-up review of the wake-word feature above — all four
+are either in the new code or exposed by it, not pre-existing (except
+where noted).
+
+- **Fixed a busy-loop / CPU-pinning risk when the audio device fails
+  mid-session.** `STTEngine._open_stream()` has no retry/backoff, so a
+  caller that just checks its return value and loops can spin with zero
+  delay. `listen_for_wake_word()` returned `False` instantly (no blocking
+  read at all) on an open failure, and `_record_phrase()` silently
+  returned `None` (indistinguishable from the normal "no speech this
+  cycle" case) on the same failure — both meant a caller's `while ...:
+  ...; continue` loop could pin a CPU core with no backoff at all if the
+  mic disconnected or the audio backend hiccuped mid-session. This also
+  affected the pre-existing always-listen/transcript-matching loops, not
+  just the new wake-model one. Fixed by adding a new `AudioDeviceError`
+  exception (raised by `_record_phrase()` for genuine device failures,
+  distinct from the normal `None`-for-no-speech case) which the existing
+  `_handle_listen_error()` backoff now correctly catches, plus an explicit
+  1s sleep in `listen_for_wake_word()` before returning `False` on an open
+  failure. Verified: 3 calls against a simulated broken device now take
+  ~3s (real backoff) instead of near-zero (busy-loop).
+- **Fixed the wake-word model going silently, permanently unresponsive if
+  it dies mid-session.** If `WakeWordEngine.process_chunk()` hits an
+  unexpected error (e.g. the real openwakeword API differing from what
+  was coded against), it disables itself — but `_run_voice_loop_wake_model()`
+  never checked for that, so it would just keep calling
+  `listen_for_wake_word()` forever, which now (per the fix above) returns
+  `False` every ~1s forever, with only a `log.debug` line (invisible at
+  the default log level) marking what happened. Jarvis would stop
+  responding to the wake word for the rest of the session with no visible
+  sign anything broke. Now checks `wake_engine.available` after every poll
+  and, if it's gone False, logs a loud warning, prints a console message,
+  and permanently switches to `_run_voice_loop_transcript_matching()` for
+  the rest of the run.
+- **Added a CI job that installs and tests against the REAL openwakeword
+  package**, not just the fake stand-in `tests/test_wakeword.py` uses. New
+  `tests/test_wakeword_real.py` (skipped via `importorskip` unless
+  openwakeword is actually installed) and a `wakeword-integration` job in
+  `.github/workflows/ci.yml` that installs `requirements-wakeword.txt` and
+  runs it — the only place a real API mismatch (method names, `.predict()`
+  signature, whether `.reset()` even exists) would get caught
+  automatically instead of silently degrading for a real user.
+- **Fixed `JarvisApp._prewarm()` writing to `TTSEngine._mem_cache` without
+  holding `state.tts_lock`**, inconsistent with the locking discipline
+  used everywhere else in `TTSEngine` — the background prewarm thread and
+  a concurrent `speak()` call (very likely at startup, since the greeting
+  is spoken almost immediately) could race on the cache dict and on
+  writing the same cache file. Now holds the same lock `TTSEngine.speak()`
+  uses. Verified with a 20-thread stress test against the real lock object
+  that no overlapping access is possible.
+- Added `tests/test_p0_wakeword_reliability.py`.
+
 ## [Unreleased] — Low-cost wake-word detection (openWakeWord)
 
 - **New optional wake-word engine.** Previously, voice mode always ran a
