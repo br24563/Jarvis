@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 from .deps import (
-    argparse, textwrap, sys, pathlib, logging, log, sd, np, WhisperModel,
+    argparse, textwrap, sys, pathlib, time, logging, log,
+    sd, np, WhisperModel, edge_tts, pygame, requests, asyncio,
 )
 from .config import Settings
 from .app import JarvisApp
@@ -54,6 +55,10 @@ def _parse_args() -> argparse.Namespace:
                    help="List available microphone devices and exit")
     p.add_argument("--test-mic", action="store_true",
                    help="Record 3s, show audio levels and Whisper transcription, then exit")
+    p.add_argument("--selftest", action="store_true",
+                   help="Check every subsystem (settings, commands, mic, Whisper, TTS, "
+                        "audio playback, wake-word model, AI endpoint) and exit. "
+                        "Exit code 0 if all critical checks pass.")
     return p.parse_args()
 
 
@@ -194,6 +199,150 @@ def _test_mic(mic_index: int | None = None) -> None:
     print("\n=== END MIC TEST ===\n")
 
 
+def _print_selftest_report(results: list[tuple[str, str, str]]) -> None:
+    icon = {"PASS": "✅", "FAIL": "❌", "SKIP": "⏭️ "}
+    print("\n=== J.A.R.V.I.S. SELF-TEST ===\n")
+    for status, name, detail in results:
+        print(f"{icon.get(status, '?')} [{status:4}] {name}: {detail}")
+    n_pass = sum(1 for s, _, _ in results if s == "PASS")
+    n_fail = sum(1 for s, _, _ in results if s == "FAIL")
+    n_skip = sum(1 for s, _, _ in results if s == "SKIP")
+    print(f"\n{n_pass} passed, {n_fail} failed, {n_skip} skipped.\n")
+    if n_fail:
+        print("Some checks failed — see details above. Jarvis may not work "
+              "correctly until these are resolved.\n")
+    else:
+        print("All critical checks passed. Jarvis should be ready to run.\n")
+
+
+def _selftest() -> int:
+    """
+    Run a quick diagnostic pass over every subsystem and report pass/fail
+    with the specific reason for each.
+
+    Checks that are optional by design — microphone, the openwakeword
+    model, the AI endpoint — never affect the exit code even on failure:
+    Jarvis is fully functional without any of them (text mode, transcript
+    wake-word matching, and AI disabled, respectively). Returns 0 if every
+    CRITICAL check passes, 1 otherwise — safe to use in a script or CI.
+    """
+    results: list[tuple[str, str, str]] = []
+    critical_failed = False
+
+    # 1. Settings
+    try:
+        settings = Settings()
+        results.append(("PASS", "Settings", f"assistant_name={settings.assistant_name!r}"))
+    except Exception as exc:
+        results.append(("FAIL", "Settings", str(exc)))
+        _print_selftest_report(results)
+        return 1  # nothing else can run without settings
+
+    # 2. Command registry / dispatch pipeline
+    try:
+        from .models import JarvisState
+        from .registry import register_all_commands
+        state = JarvisState(settings=settings)
+        register_all_commands(state)
+        n = len(state.commands)
+        if n < 50:
+            results.append(("FAIL", "Command registry",
+                            f"only {n} commands registered (expected 100+)"))
+            critical_failed = True
+        else:
+            results.append(("PASS", "Command registry", f"{n} commands registered"))
+    except Exception as exc:
+        results.append(("FAIL", "Command registry", str(exc)))
+        critical_failed = True
+
+    # 3. Microphone (informational — text mode works without one)
+    try:
+        devices = sd.query_devices()
+        input_devices = [d for d in devices if d["max_input_channels"] > 0]
+        if input_devices:
+            results.append(("PASS", "Microphone",
+                            f"{len(input_devices)} input device(s) found"))
+        else:
+            results.append(("SKIP", "Microphone",
+                            "no input devices found — text mode (--text) will still work"))
+    except Exception as exc:
+        results.append(("SKIP", "Microphone", f"could not query audio devices: {exc}"))
+
+    # 4. Whisper model load
+    try:
+        t0 = time.monotonic()
+        WhisperModel(
+            settings.whisper_model_size,
+            device=settings.whisper_device,
+            compute_type=settings.whisper_compute_type,
+        )
+        elapsed = time.monotonic() - t0
+        results.append(("PASS", "Whisper model",
+                        f"'{settings.whisper_model_size}' loaded in {elapsed:.1f}s"))
+    except Exception as exc:
+        results.append(("FAIL", "Whisper model", f"{exc} (needs internet on first run "
+                        "to download the model)"))
+        critical_failed = True
+
+    # 5. TTS synthesis (edge-tts — needs internet)
+    try:
+        async def _try_tts() -> int:
+            out_path = settings.cache_dir / "_selftest_tts.mp3"
+            communicate = edge_tts.Communicate("test", settings.tts_voice)
+            await communicate.save(str(out_path))
+            size = out_path.stat().st_size
+            out_path.unlink(missing_ok=True)
+            return size
+
+        size = asyncio.run(_try_tts())
+        if size > 0:
+            results.append(("PASS", "TTS (edge-tts)", f"synthesized {size} bytes"))
+        else:
+            results.append(("FAIL", "TTS (edge-tts)", "synthesis produced an empty file"))
+            critical_failed = True
+    except Exception as exc:
+        results.append(("FAIL", "TTS (edge-tts)", f"{exc} (needs internet access)"))
+        critical_failed = True
+
+    # 6. Audio playback (pygame mixer)
+    try:
+        pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=512)
+        pygame.mixer.quit()
+        results.append(("PASS", "Audio playback (pygame)", "mixer initialized OK"))
+    except Exception as exc:
+        results.append(("FAIL", "Audio playback (pygame)", str(exc)))
+        critical_failed = True
+
+    # 7. Wake-word model (informational — falls back to transcript matching)
+    try:
+        from .wakeword import WakeWordEngine
+        wake_engine = WakeWordEngine(state)
+        if wake_engine.available:
+            results.append(("PASS", "Wake-word model", f"'{wake_engine.model_name}' loaded"))
+        else:
+            results.append(("SKIP", "Wake-word model",
+                            "not installed/enabled — falls back to text-transcript "
+                            "wake-word matching (pip install -r requirements-wakeword.txt)"))
+    except Exception as exc:
+        results.append(("SKIP", "Wake-word model", str(exc)))
+
+    # 8. AI endpoint (informational — only checked if enabled)
+    if settings.ai_enabled:
+        try:
+            base = settings.ai_base_url.split("/api/", 1)[0]
+            requests.get(base, timeout=3)
+            results.append(("PASS", "AI endpoint", f"reachable at {base}"))
+        except Exception as exc:
+            results.append(("FAIL", "AI endpoint",
+                            f"{exc} — AI fallback won't work until this is reachable "
+                            "(non-critical: AI is optional)"))
+    else:
+        results.append(("SKIP", "AI endpoint", "ai_enabled=False (not configured)"))
+
+    _print_selftest_report(results)
+    return 1 if critical_failed else 0
+
+
 def main() -> None:
     args = _parse_args()
 
@@ -208,6 +357,9 @@ def main() -> None:
     if args.test_mic:
         _test_mic(mic_index=args.mic)
         sys.exit(0)
+
+    if args.selftest:
+        sys.exit(_selftest())
 
     # Load settings (from file if it exists, then overlay CLI flags)
     cfg_path = pathlib.Path(args.config) if args.config else None

@@ -11,7 +11,7 @@ package.
 from __future__ import annotations
 
 from .deps import *  # noqa: F401,F403 -- see deps.py module docstring
-from .models import Command, JarvisState
+from .models import Command, JarvisState, ClarificationNeeded
 from .config import Settings
 from .utils import *  # noqa: F401,F403 -- shared OS-action helpers
 
@@ -1558,17 +1558,23 @@ def _parse_reminder_time(text: str) -> datetime.datetime | None:
             return t + datetime.timedelta(days=1)
 
     # Time patterns: "3:25 pm", "3:25pm", "15:25", "3pm", "3 pm"
+    # Each tuple: (pattern, has_minutes_group, ampm_group_index_or_None).
+    # The am/pm capture group sits at a different index depending on
+    # whether the pattern also captures minutes — using a fixed group
+    # index for all three previously meant "3pm" (no minutes) picked up
+    # the wrong group, silently found no am/pm marker, and defaulted to
+    # AM regardless of what was actually said.
     patterns = [
-        (r'(\d{1,2}):(\d{2})\s*(am|pm)', True),
-        (r'(\d{1,2})\s*(am|pm)', False),
-        (r'(\d{1,2}):(\d{2})', True),
+        (r'(\d{1,2}):(\d{2})\s*(am|pm)', True, 3),
+        (r'(\d{1,2})\s*(am|pm)', False, 2),
+        (r'(\d{1,2}):(\d{2})', True, None),
     ]
-    for pat, has_minutes in patterns:
+    for pat, has_minutes, ampm_group in patterns:
         m = re.search(pat, text)
         if m:
             hour = int(m.group(1))
             minute = int(m.group(2)) if has_minutes else 0
-            ampm = m.group(3) if len(m.groups()) >= 3 and m.group(3) else None
+            ampm = m.group(ampm_group) if ampm_group else None
             if ampm:
                 if ampm == 'pm' and hour != 12:
                     hour += 12
@@ -1582,31 +1588,8 @@ def _parse_reminder_time(text: str) -> datetime.datetime | None:
     return None
 
 
-def cmd_reminder_set(state: JarvisState, args: list[str]) -> str:
-    """
-    Set a reminder. Examples:
-      remind me to call John at 3pm
-      set a reminder for 2:25 pm to take medication
-      remind me in 30 minutes to stretch
-    """
-    text = " ".join(args).lower()
-
-    # Extract message: look for "to <message>", "about <message>", etc.
-    msg_match = re.search(
-        r'\b(?:to|about|that|for)\s+(.+?)(?:\s+(?:at|in|@)\s+[\d]|$)', text
-    )
-    message = msg_match.group(1).strip() if msg_match else text
-
-    # Parse the time
-    target = _parse_reminder_time(text)
-    if target is None:
-        return (
-            "I could not parse the time. Try: "
-            "'remind me to stretch in 30 minutes' or "
-            "'remind me to call John at 3pm' or "
-            "'set a reminder for 2:25pm to take medication'"
-        )
-
+def _finalize_reminder(state: JarvisState, message: str, target: datetime.datetime) -> str:
+    """Shared by cmd_reminder_set and its ClarificationNeeded resume path."""
     with state.reminders_lock:
         reminders = _get_reminders(state)
         rid = max((r["id"] for r in reminders), default=0) + 1
@@ -1622,6 +1605,52 @@ def cmd_reminder_set(state: JarvisState, args: list[str]) -> str:
     time_str = target.strftime("%I:%M %p")
     date_str = "" if target.date() == datetime.date.today() else f" on {target.strftime('%A')}"
     return f"Reminder #{rid} set for {time_str}{date_str}: {message}."
+
+
+def cmd_reminder_set(state: JarvisState, args: list[str]) -> str:
+    """
+    Set a reminder. Examples:
+      remind me to call John at 3pm
+      set a reminder for 2:25 pm to take medication
+      remind me in 30 minutes to stretch
+
+    If no time can be parsed, asks a follow-up question instead of just
+    failing — see ClarificationNeeded. The `message` already extracted
+    here is captured in the closure below, so the follow-up answer only
+    ever needs to be interpreted as a time, never re-merged with the
+    original phrase (which is what a naive "concatenate and re-parse
+    from scratch" approach would require, and get subtly wrong whenever
+    the follow-up answer lacks a glue word like "at").
+    """
+    text = " ".join(args).lower()
+
+    # Extract message: look for "to <message>", "about <message>", etc.
+    msg_match = re.search(
+        r'\b(?:to|about|that|for)\s+(.+?)(?:\s+(?:at|in|@)\s+[\d]|$)', text
+    )
+    message = (msg_match.group(1).strip() if msg_match else text.strip()) or "your reminder"
+
+    # Parse the time
+    target = _parse_reminder_time(text)
+    if target is None:
+        def _resume(state: JarvisState, answer: str) -> str:
+            new_target = _parse_reminder_time(answer.lower())
+            if new_target is None:
+                return (
+                    "I still couldn't parse a time — I've dropped that "
+                    "reminder. Try again with something like 'remind me "
+                    "to stretch in 30 minutes'."
+                )
+            return _finalize_reminder(state, message, new_target)
+
+        prompt_subject = f" to {message}" if message != "your reminder" else ""
+        raise ClarificationNeeded(
+            f"What time should I remind you{prompt_subject}? "
+            "For example: '3pm' or 'in 30 minutes'.",
+            resume=_resume,
+        )
+
+    return _finalize_reminder(state, message, target)
 
 
 def cmd_reminder_list(state: JarvisState, args: list[str]) -> str:

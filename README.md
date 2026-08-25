@@ -32,6 +32,13 @@ any OpenAI-compatible endpoint) fallback for anything it doesn't recognize.
   volume control, brightness, etc.) detects what's available on the current
   platform and falls back sensibly instead of crashing.
 - **Text mode** — run the whole thing from a terminal, no microphone needed.
+- **Follow-up clarification** — a command that's missing something (e.g.
+  "remind me to call mom" with no time) asks a follow-up question instead
+  of just failing; answering it on your next turn completes the original
+  command.
+- **`--selftest` diagnostic** — checks every subsystem (settings, command
+  registry, mic, Whisper, TTS, audio playback, wake-word model, AI
+  endpoint) in one pass and reports exactly what's wrong, if anything.
 
 ## Requirements
 
@@ -79,6 +86,7 @@ python -m jarvis --log DEBUG      # verbose logging
 
 python -m jarvis --list-mics      # list available input devices
 python -m jarvis --test-mic       # record 3s, report audio level + a test transcript
+python -m jarvis --selftest       # check every subsystem and report pass/fail
 ```
 
 <details>
@@ -101,6 +109,7 @@ python -m jarvis --test-mic       # record 3s, report audio level + a test trans
 | `--config PATH`   | Path to a `settings.json` to load/save                  |
 | `--list-mics`     | List microphones and exit                                |
 | `--test-mic`      | Record 3s, report levels + transcript, then exit         |
+| `--selftest`      | Check every subsystem and report pass/fail; exit code 0 if all critical checks pass |
 
 </details>
 
@@ -136,6 +145,24 @@ no generic "any word" mode); if you set a custom `--wake-word`, audio-level
 detection won't automatically retrain for it and text-transcript matching
 will be used instead unless you also point `--wakeword-model` at one of
 openWakeWord's other bundled models (`alexa`, `hey_mycroft`, `hey_rhasspy`).
+
+## Follow-up clarification
+
+A command that's missing required information asks for it instead of just
+failing. For example:
+
+```
+You: remind me to call mom
+Jarvis: What time should I remind you to call mom? For example: '3pm' or 'in 30 minutes'.
+You: 3pm
+Jarvis: Reminder #1 set for 03:00 PM: call mom.
+```
+
+The follow-up window is a single turn: if you say something unrelated
+instead of answering, the original command is dropped rather than treating
+your new message as both an answer and a new command — the same
+fail-closed philosophy as the dangerous-command confirmation flow (see
+`jarvis/models.py`'s `ClarificationNeeded`).
 
 ## Configuration
 

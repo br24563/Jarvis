@@ -1,5 +1,40 @@
 # Changelog
 
+## [Unreleased] — Follow-up clarification flow + self-test diagnostic
+
+- **New `ClarificationNeeded` mechanism** (`jarvis/models.py`): a command
+  handler can raise this to ask a follow-up question instead of failing
+  outright, with a `resume` closure that interprets the user's next
+  utterance directly (it never needs to reconstruct or re-parse the
+  original phrase — the closure already has whatever was successfully
+  extracted the first time). Wired into `Dispatcher.dispatch()`/`_run()`
+  via a new `JarvisState.pending_clarification` field, using the same
+  "consumes exactly the next turn" pattern as the existing dangerous-command
+  confirmation flow.
+- **`cmd_reminder_set` now asks for a time instead of just failing** when
+  none can be parsed (e.g. "remind me to call mom" → "What time should I
+  remind you to call mom?"). Rewritten around `_finalize_reminder()`,
+  shared by both the normal path and the clarification-resume path, so
+  there's a single source of truth for actually creating the reminder.
+- **Found and fixed a real, pre-existing bug in `_parse_reminder_time`**
+  while building the above: `"3pm"` (no minutes) parsed as **3:00 AM**
+  instead of PM. The am/pm regex capture group was assumed to always sit
+  at index 3, which is only true for the pattern that also captures
+  minutes (`"3:30pm"` worked correctly; bare `"3pm"`/`"9am"` etc. did not).
+  Fixed by making each pattern specify its own am/pm group index. Verified
+  against 3pm/9am/12pm/12am. This directly affects the new clarification
+  flow's most common answer shape ("what time?" → "3pm"), which is how it
+  was found.
+- **New `--selftest` CLI flag**: checks Settings, the command registry,
+  microphone availability, Whisper model load, TTS synthesis, pygame audio
+  playback, the wake-word model, and (if enabled) the AI endpoint in one
+  pass, printing a clear PASS/FAIL/SKIP report. Checks that are optional by
+  design (mic, wake-word model, AI endpoint) never affect the exit code;
+  genuine failures (Whisper, TTS, pygame, the command registry itself) do.
+  Exit code 0/1, safe to use in a script.
+- Added `tests/test_selftest.py`, `tests/test_clarification.py`, and
+  `tests/test_reminder_time_ampm_fix.py`.
+
 ## [Unreleased] — Wake-word reliability fixes (P0 + P1)
 
 Found during a follow-up review of the wake-word feature above — all four

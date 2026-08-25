@@ -4,7 +4,7 @@ with an AI fallback when nothing matches and AI mode is enabled.
 from __future__ import annotations
 
 from .deps import fuzz, rfuzz_process, log
-from .models import Command, JarvisState
+from .models import Command, JarvisState, ClarificationNeeded
 from .commands import _APP_MAP, cmd_ask_ai
 
 
@@ -81,6 +81,24 @@ class Dispatcher:
                 return self._run(cmd, args)
             return f'Cancelled "{cmd.name}".'
 
+        # ── Pending clarification (a handler asked a follow-up question) ────
+        # Same "consumes the very next turn" pattern as confirmation above,
+        # but resumes a specific handler's own logic (via the stored
+        # `resume` closure) with the raw text, rather than replaying the
+        # original command through prefix/fuzzy matching again.
+        if self.state.pending_clarification is not None:
+            resume, _question = self.state.pending_clarification
+            self.state.pending_clarification = None
+            try:
+                result = resume(self.state, text.strip())
+                return result or ""
+            except ClarificationNeeded as cn:
+                self.state.pending_clarification = (cn.resume, cn.question)
+                return cn.question
+            except Exception as exc:
+                log.exception("Clarification resume raised: %s", exc)
+                return f"Sorry, an error occurred: {exc}"
+
         exact = self._exact
         prefix_list = self._prefix_list
 
@@ -154,6 +172,10 @@ class Dispatcher:
         try:
             result = cmd.handler(self.state, args)
             return result or ""
+        except ClarificationNeeded as cn:
+            self.state.pending_clarification = (cn.resume, cn.question)
+            log.info("Command '%s' needs clarification: %s", cmd.name, cn.question)
+            return cn.question
         except Exception as exc:
             log.exception("Command '%s' raised: %s", cmd.name, exc)
             return f'Sorry, an error occurred while running "{cmd.name}": {exc}'

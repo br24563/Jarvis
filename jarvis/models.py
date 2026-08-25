@@ -9,6 +9,27 @@ from .config import Settings
 
 CommandHandler = Callable[["JarvisState", list[str]], str | None]
 
+ClarificationResume = Callable[["JarvisState", str], str]
+
+
+class ClarificationNeeded(Exception):
+    """
+    Raised by a command handler to ask the user a follow-up question
+    instead of failing outright (e.g. "remind me" with no parseable time).
+    The dispatcher catches this, speaks/shows `question`, and stores
+    `resume` to be called with the user's raw next utterance — `resume` is
+    responsible for interpreting that text itself (typically via a closure
+    that already has whatever was successfully parsed from the original
+    phrase, so it never needs to re-parse or reconstruct the original
+    command text). If `resume` itself raises ClarificationNeeded again,
+    the dispatcher stages that new question the same way, so a handler can
+    ask more than one follow-up question if it needs to.
+    """
+    def __init__(self, question: str, resume: ClarificationResume) -> None:
+        self.question = question
+        self.resume = resume
+        super().__init__(question)
+
 
 @dataclass
 class Command:
@@ -57,6 +78,10 @@ class JarvisState:
     # to run: (command, args) awaiting the user's next utterance as a
     # yes/no confirmation. See Dispatcher.dispatch().
     pending_confirmation: tuple[Command, list[str]] | None = None
+    # Set by Dispatcher._run() when a handler raises ClarificationNeeded:
+    # (resume_callable, question_that_was_asked). See ClarificationNeeded
+    # above and Dispatcher.dispatch().
+    pending_clarification: tuple["ClarificationResume", str] | None = None
     # Guard the read-modify-write cycles on `timers` / the reminder cache —
     # both are touched by the main thread (command handlers) AND the
     # background monitor threads in timers.py concurrently. Without these,
