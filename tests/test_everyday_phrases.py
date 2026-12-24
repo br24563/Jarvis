@@ -82,3 +82,31 @@ def test_one_run_flags_left_by_older_versions_are_ignored(settings, tmp_path):
     loaded = Settings.load(path)
     assert loaded.text_mode is False and loaded.always_listen is False
     assert loaded.tts_voice == "en-GB-RyanNeural"
+
+
+def _reminder_time(monkeypatch, now, text):
+    """_parse_reminder_time with a fixed clock."""
+    import datetime as real
+    import types
+
+    import jarvis.commands as commands
+
+    class Clock(real.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(*now)
+
+    monkeypatch.setattr(commands, "datetime",
+                        types.SimpleNamespace(datetime=Clock, timedelta=real.timedelta))
+    t = commands._parse_reminder_time(text)
+    return t and t.strftime("%Y-%m-%d %H:%M")
+
+
+@pytest.mark.parametrize("now,text,expected", [
+    ((2026, 12, 24, 14, 5), "to call mom tomorrow at 9am", "2026-12-25 09:00"),
+    ((2026, 12, 24, 8, 0), "to call mom tomorrow at 9am", "2026-12-25 09:00"),
+    ((2026, 12, 24, 14, 5), "to call mom at 9am", "2026-12-25 09:00"),
+    ((2026, 12, 24, 14, 5), "to call mom at 2027-01-02 09:30", "2027-01-02 09:30"),
+])
+def test_reminder_day(monkeypatch, now, text, expected):
+    assert _reminder_time(monkeypatch, now, text) == expected

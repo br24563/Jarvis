@@ -97,8 +97,6 @@ class JarvisState:
     # (resume_callable, question_that_was_asked). See ClarificationNeeded
     # above and Dispatcher.dispatch().
     pending_clarification: tuple["ClarificationResume", str] | None = None
-    # Set when the user cuts in; whoever is producing an answer should stop.
-    interrupt: threading.Event = field(default_factory=threading.Event)
     # The last request ended the conversation: go back to the wake word.
     conversation_over: bool = False
     # Guard the read-modify-write cycles on `timers` / the reminder cache —

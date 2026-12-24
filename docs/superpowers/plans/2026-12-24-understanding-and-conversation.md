@@ -42,7 +42,7 @@
 
 **Files:** modify `jarvis/dispatcher.py`, `jarvis/models.py`, `jarvis/commands.py`; test `tests/test_ai_routing.py`
 
-**Produces:** `Dispatcher.brain` (or `None`); `Dispatcher.dispatch(text, on_text=None) -> str`; `Dispatcher.run_for_ai(name, arguments) -> AiCommandResult(text, ok, needs_confirmation)`; `Dispatcher.cancel_pending()`; `JarvisState.interrupt: threading.Event`, `JarvisState.conversation_over: bool`; `class BrainUnavailable(Exception)`.
+**Produces:** `Dispatcher.brain` (or `None`); `Dispatcher.dispatch(text, on_text=None) -> str`; `Dispatcher.run_for_ai(name, arguments) -> AiCommandResult(text, ok, needs_confirmation)`; `Dispatcher.cancel_pending()`; `JarvisState.conversation_over: bool`; `class BrainUnavailable(Exception)`.
 
 - [ ] Failing tests: "what is the capital of France", "remember that I like tea", "open spotify and play some jazz" go to the brain; "time", "set a timer for ten minutes", "open calculator", "calculate 2 + 2", "type hello" do not; brain unavailable falls back to old matching, then to its message; dangerous, extra-gated, unknown-app and non-folder commands stage even with `confirm_dangerous=False`; the question names the target; second staging refused; unknown command is an error result; typed line breaks removed; "disable ai" sets `off`.
 - [ ] Implement, run, commit.
@@ -52,7 +52,7 @@
 **Files:** create `jarvis/brain.py`; test `tests/test_brain.py`
 
 **Consumes:** `run_for_ai`, `BrainUnavailable`.
-**Produces:** `Brain(state, run_command, client=None)`; `.available`; `.ask(text, on_text) -> str`; `.note(query, response)`; `create_brain(state, dispatcher) -> Brain | None`.
+**Produces:** `Brain(state, run_command, client=None)`; `.available`; `.ask(text, on_text) -> str`; `.note(query, response)`; `.cancel()` (a cancelled `ask` runs nothing more, even if it is still waiting on the network); `create_brain(state, dispatcher) -> Brain | None`.
 
 - [ ] Failing tests against the real SDK and a local fake HTTP server: streamed text; two tools in one reply give one user message with both results; confirmation ends the turn with the question and no further request; interrupted, failed and staged turns are rebuilt as text; second turn's messages start with the first turn's unchanged; error before any command raises `BrainUnavailable`, after one returns a spoken message; `pause_turn` resumes; `refusal` and `max_tokens` run no tools; `end_conversation` sets `conversation_over`; bad tool input gives an error result; the key is not in any log record.
 - [ ] Implement, run, commit.
@@ -70,7 +70,7 @@
 
 **Files:** create `jarvis/conversation.py`; modify `jarvis/stt.py`, `jarvis/app.py`; test `tests/test_voice_loop.py`; port the engine-dies test in `tests/test_p0_wakeword_reliability.py`
 
-**Consumes:** `TTSEngine.busy/now_saying/interrupt`, `Dispatcher.cancel_pending`, `state.interrupt`.
+**Consumes:** `TTSEngine.busy/now_saying/interrupt`, `Dispatcher.cancel_pending`, `Brain.cancel`.
 **Produces:** `STTEngine.listen_once(onset_timeout=None, abort=None)`, `STTEngine.listen_for_wake_word(engine, abort=None)`, `STTEngine.listen_for_interrupt(is_busy, now_saying, wake_engine) -> "stop" | "wake" | None`; `classify_interrupt(heard, saying, wake_words)`; `VoiceLoop(state, stt, tts, wake_engine, handle, cancel_pending).run()`.
 
 - [ ] Failing tests: follow-up without wake word; window closing returns to wake word and drops a pending yes; "stop" silences without a new request; wake word silences then listens; own words ignored; alert while waiting can be stopped; engine dying switches to transcript matching; device errors back off.

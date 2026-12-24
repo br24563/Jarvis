@@ -1550,6 +1550,14 @@ def _parse_reminder_time(text: str) -> datetime.datetime | None:
     now = datetime.datetime.now()
     text = text.lower().strip()
 
+    # An exact date and time (how the AI expresses "Friday at two")
+    m = re.search(r'\b(\d{4}-\d{2}-\d{2})[ t](\d{2}:\d{2})\b', text)
+    if m:
+        try:
+            return datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}")
+        except ValueError:
+            return None
+
     # Fix common Whisper mis-transcriptions: "225 pm" → "2:25 pm"
     text = re.sub(r'\b(\d)(\d{2})\s*(am|pm)\b', r'\1:\2 \3', text)
     # "225pm" → "2:25pm"
@@ -1568,6 +1576,10 @@ def _parse_reminder_time(text: str) -> datetime.datetime | None:
         text2 = re.sub(r'tomorrow\s*(at\s*)?', '', text).strip()
         t = _parse_reminder_time(text2)
         if t:
+            # A clock time already past today has been moved to tomorrow
+            # below; adding a day to that would land a day late.
+            if t.date() > now.date():
+                return t
             return t + datetime.timedelta(days=1)
 
     # Time patterns: "3:25 pm", "3:25pm", "15:25", "3pm", "3 pm"
