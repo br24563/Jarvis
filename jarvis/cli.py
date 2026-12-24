@@ -52,6 +52,12 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--ai", default=None, choices=["auto", "claude", "local", "off"],
                    help="Which AI understands what the built-in phrases don't "
                         "(default auto: Claude if signed in, else the local model if enabled)")
+    p.add_argument("--autostart", default=None, choices=["on", "off"],
+                   help="Start Jarvis when you sign in to your computer, then exit")
+    p.add_argument("--add-calendar", action="store_true",
+                   help="Connect a calendar by its private iCal address, then exit")
+    p.add_argument("--remove-calendars", action="store_true",
+                   help="Forget all connected calendars, then exit")
     p.add_argument("--config", default=None, metavar="PATH",
                    help="Path to settings.json to load/save")
     p.add_argument("--list-mics", action="store_true",
@@ -369,6 +375,33 @@ def _selftest(config_path: pathlib.Path | None = None) -> int:
     return 1 if critical_failed else 0
 
 
+def _add_calendar() -> int:
+    """Asks for the address instead of taking it as an argument: it is a secret,
+    and the shell keeps a history."""
+    import getpass
+
+    from .agenda import CalendarError, add_calendar
+    print("\nPaste your calendar's private iCal address and press Enter. It won't be shown.\n"
+          "  Google : Settings > your calendar > Integrate calendar > Secret address in iCal format\n"
+          "  Outlook: Settings > Calendar > Shared calendars > Publish a calendar > ICS\n"
+          "  Apple  : Calendar > the share icon next to a calendar > Public Calendar\n"
+          "The path of an .ics file works too.\n")
+    try:
+        source = getpass.getpass("Address: ")
+    except (EOFError, KeyboardInterrupt):
+        return 1
+    if not source.strip():
+        print("Nothing entered.")
+        return 1
+    try:
+        n = add_calendar(source)
+    except CalendarError as exc:
+        print(f"❌  {exc}")
+        return 1
+    print(f"✅  Connected: {n} event{'s' if n != 1 else ''} in the next 30 days.")
+    return 0
+
+
 def main() -> None:
     args = _parse_args()
 
@@ -386,6 +419,17 @@ def main() -> None:
 
     if args.selftest:
         sys.exit(_selftest(pathlib.Path(args.config) if args.config else None))
+
+    if args.autostart:
+        from .startup import set_autostart
+        print(set_autostart(args.autostart == "on"))
+        sys.exit(0)
+    if args.add_calendar:
+        sys.exit(_add_calendar())
+    if args.remove_calendars:
+        from .agenda import remove_calendars
+        print(f"Forgot {remove_calendars()} calendar(s).")
+        sys.exit(0)
 
     # Load settings (from file if it exists, then overlay CLI flags)
     cfg_path = pathlib.Path(args.config) if args.config else None
@@ -441,6 +485,17 @@ def main() -> None:
         settings.text_mode,
         settings.always_listen,
     )
+
+    from .deps import _LOG_DIR
+    from .startup import claim_single_instance, remove_old_logs
+    remove_old_logs(_LOG_DIR)
+    claim = None
+    if not settings.text_mode:
+        claim = claim_single_instance()     # held until the program ends
+        if claim is None:
+            print("Jarvis is already running and listening. "
+                  "Use --text for a second one you can type to.")
+            sys.exit(1)
 
     app = JarvisApp(settings)
     app.run()

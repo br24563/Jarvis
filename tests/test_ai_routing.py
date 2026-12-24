@@ -42,7 +42,8 @@ def brain(dispatcher, state):
     "remember that I like tea", "open spotify and play some jazz",
     "where is the Eiffel Tower", "show me how to tie a tie", "write an email to Dave",
     "set a timer for 10 minutes to check the oven", "start with the first one",
-    "play some jazz", "delete that", "what does my day look like",
+    "play some jazz", "delete that", "what's on TV", "what's on my mind",
+    "add milk to my list and remind me at six", "remind me on friday to call Bob", "how busy am I later",
 ])
 def test_ordinary_speech_goes_to_the_brain(dispatcher, state, brain, phrase):
     assert dispatcher.dispatch(phrase) == "from the brain"
@@ -55,6 +56,9 @@ def test_ordinary_speech_goes_to_the_brain(dispatcher, state, brain, phrase):
     ("set a timer for ten minutes", "set timer"), ("open calculator", "open app"),
     ("calculate 2 + 2", "calculate"), ("type hello world", "type"),
     ("press enter", "press"), ("Pause.", "play"),
+    ("what's on my shopping list", "read list"), ("what's on tomorrow", "calendar"),
+    ("what's on my calendar this week", "calendar"),
+    ("add milk and eggs to my shopping list", "add to list"),
 ])
 def test_simple_commands_stay_instant(dispatcher, state, brain, phrase, command):
     dispatcher.dispatch(phrase)
@@ -71,7 +75,8 @@ def test_the_brain_gets_the_words_as_spoken(dispatcher, brain):
 def test_without_a_connection_old_matching_still_works(dispatcher, state, brain):
     brain.error = BrainUnavailable("I can't reach the AI right now.")
     assert dispatcher.dispatch("remind me to call mom at 3pm") == "did remind me"
-    assert dispatcher.dispatch("who won the game") == "I can't reach the AI right now."
+    for question in ("who won the game", "what is the name of my sister"):
+        assert dispatcher.dispatch(question) == "I can't reach the AI right now."
 
 
 def test_without_a_connection_dangerous_commands_still_ask(dispatcher, state, brain):

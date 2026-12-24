@@ -56,6 +56,9 @@ class Command:
     description: str = ""
     category: str = "general"
     dangerous: bool = False            # require confirmation?
+    # Says what the command would affect, when its arguments alone don't
+    # ("note 3"). Used in the "are you sure" question.
+    describe: Callable[["JarvisState", list[str]], str] | None = None
 
     def all_exact_triggers(self) -> list[str]:
         return [self.name, *self.aliases]

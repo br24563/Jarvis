@@ -6,16 +6,29 @@ from __future__ import annotations
 from .deps import time, threading, signal, pygame, IS_WINDOWS, Any, log
 from .config import Settings
 from .models import JarvisState
+from .agenda import HeadsUp, scheduled_briefing
 from .commands import active_ai, restore_timers
 from .tts import TTSEngine
 from .speech import SpeechStream
 from .brain import create_brain
 from .conversation import VoiceLoop
+from .storage import take_problems
 from .stt import STTEngine
 from .wakeword import WakeWordEngine
 from .dispatcher import Dispatcher
 from .registry import register_all_commands
 from .timers import due_reminders, due_timers, watch
+
+
+MAX_SPOKEN = 600      # characters of a built-in reply that are read out
+
+
+def _short_enough(response: str) -> str:
+    """Nobody wants a list of 150 commands read to them; it is on the screen."""
+    if len(response) <= MAX_SPOKEN:
+        return response
+    cut = max(response.rfind(end, 0, MAX_SPOKEN) for end in ("\n", ". ")) + 1
+    return response[:cut or MAX_SPOKEN] + "\nThe rest is on the screen."
 
 
 class JarvisApp:
@@ -107,6 +120,11 @@ class JarvisApp:
         restore_timers(self.state)
         watch(self.state, self.tts, "timers", lambda: due_timers(self.state), every=0.5)
         watch(self.state, self.tts, "reminders", lambda: due_reminders(self.state), every=5)
+        # Damaged files must never go unnoticed
+        watch(self.state, self.tts, "stored data", take_problems, every=1)
+        watch(self.state, self.tts, "meetings", HeadsUp(self.state), every=20)
+        watch(self.state, self.tts, "briefing",
+              lambda: scheduled_briefing(self.state), every=20)
 
     def _handle_sigint(self, sig: int, frame: Any) -> None:
         log.info("Received interrupt signal.")
@@ -137,7 +155,7 @@ class JarvisApp:
         response = response.strip() if response else ""
         if not streamed:
             speech.cache = True     # built-in replies come up again and again
-            speech.feed(response)
+            speech.feed(_short_enough(response))
         speech.finish()
         self.state.last_response = response
         self.state.add_history(query, response, source=source)

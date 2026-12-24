@@ -18,3 +18,5 @@ pyautogui>=0.9.54
 pyperclip>=1.8
 rapidfuzz>=3.6
 anthropic>=2.25
+icalendar>=6.0
+recurring-ical-events>=3.8

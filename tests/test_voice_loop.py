@@ -71,6 +71,9 @@ class FakeSTT:
     def calibrate(self):
         self.calls.append(("calibrate", {}))
 
+    def reconnect(self):
+        self.calls.append(("reconnect", {}))
+
     def settle(self):
         self.calls.append(("settle", {}))
 
@@ -258,10 +261,17 @@ def test_noise_is_measured_before_anyone_is_asked_to_speak(loop):
     assert [m for m, _ in r["stt"].calls][0] == "calibrate"
 
 
-def test_microphone_trouble_is_announced_not_fatal(loop):
-    r = loop([("listen", AudioDeviceError("gone"))] * 5 + [("listen", "Jarvis time")])
-    assert any("microphone" in s for s in r["tts"].said)
+def test_a_lost_microphone_is_announced_once_and_recovers(loop):
+    r = loop([("listen", AudioDeviceError("gone"))] * 40 + [("listen", "Jarvis time")])
+    assert r["tts"].said == ["I've lost the microphone. I'll keep looking for it.",
+                             "I can hear you again."]
+    assert [m for m, _ in r["stt"].calls].count("reconnect") == 36
     assert r["asked"] == ["time"]
+
+
+def test_a_single_hiccup_is_not_mentioned(loop):
+    r = loop([("listen", AudioDeviceError("blip")), ("listen", "Jarvis time")])
+    assert r["tts"].said == [] and r["asked"] == ["time"]
 
 
 # ── Real capture code on a fake audio stream ─────────────────────────────────

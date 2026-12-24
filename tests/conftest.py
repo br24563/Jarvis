@@ -31,6 +31,8 @@ def _isolated_user_files(tmp_path_factory, monkeypatch):
     storage.take_problems()
     for name in ("_REMINDERS_FILE", "_NOTES_FILE", "_TIMERS_FILE"):
         monkeypatch.setattr(commands, name, home / getattr(commands, name).name)
+    import jarvis.local_voice as local_voice
+    monkeypatch.setattr(local_voice, "available", lambda: False)
     # No test may use real credentials or reach the real AI service.
     for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
                 "ANTHROPIC_BASE_URL"):

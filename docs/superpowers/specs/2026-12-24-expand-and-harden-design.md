@@ -14,9 +14,8 @@ internet it is mute. And it knows nothing about its owner or their day.
 
 ## Sturdiness
 
-- **Storage** (`storage.py`): written whole or not at all, previous version
-  kept. A damaged file is set aside, the previous version restored, and the
-  owner told. Never silently replaced by an empty one.
+- **Storage** (`storage.py`): written whole or not at all, with a copy next to
+  it. A damaged file is set aside, repaired from the copy, and the owner told. Never silently replaced by an empty one.
 - **Alerts**: timers survive a restart; anything missed is said at startup; one
   bad entry or failed announcement never stops the rest.
 - **Voice without internet**: the computer's own voice takes over.

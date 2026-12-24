@@ -124,6 +124,14 @@ def classify_interrupt(
     return None
 
 
+# What Whisper tends to "hear" in noise; it learned from subtitled videos
+_IMAGINED = frozenset({
+    "you", "thank you", "thanks", "thank you very much", "thank you so much",
+    "thanks for watching", "thank you for watching", "bye", "bye bye", "so", "okay",
+    "please subscribe", "subtitles by the amara org community",
+})
+
+
 class STTEngine:
     """
     Audio capture via sounddevice (bypasses SpeechRecognition's mic layer,
@@ -257,6 +265,18 @@ class STTEngine:
             log.warning("Could not open audio stream: %s", exc)
             self._stream = None
             return False
+
+    def reconnect(self) -> None:
+        """
+        Look for the microphone again after it was unplugged. The audio system
+        only notices devices that come and go when it is started afresh.
+        """
+        self.close_stream()
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception as exc:
+            log.debug("Restarting audio input failed: %s", exc)
 
     def close_stream(self) -> None:
         """Close the persistent stream (called on shutdown)."""
@@ -477,8 +497,14 @@ class STTEngine:
             condition_on_previous_text=False,  # no hallucination chaining
             temperature=0.0,                   # greedy decoding (faster, deterministic)
         )
+        segments = list(segments)
         text = " ".join(seg.text for seg in segments).strip()
         log.debug("Whisper → %r", text)
+        plain = " ".join(re.findall(r"[a-z]+", text.lower()))
+        doubt = max((getattr(seg, "no_speech_prob", 0.0) for seg in segments), default=0.0)
+        if plain in _IMAGINED and doubt > 0.4:
+            log.debug("Probably noise, not speech (%.2f)", doubt)
+            return ""
         return text
 
     def listen_once(

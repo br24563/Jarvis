@@ -1001,6 +1001,7 @@ def cmd_calculate(state: JarvisState, args: list[str]) -> str:
 
     try:
         result = _safe_calc(expr)
+        float(result)       # too big to work with is too big to say
     except ZeroDivisionError:
         return f'Cannot divide by zero: "{original}"'
     except OverflowError:
@@ -1097,6 +1098,11 @@ def cmd_read_notes(state: JarvisState, args: list[str]) -> str:
     for n in notes[-10:]:
         lines.append(f"  #{n['id']} [{n.get('ts', '')[:10]}]: {n['text'][:200]}")
     return "\n".join(lines)
+
+
+def describe_delete_note(state: JarvisState, args: list[str]) -> str:
+    text = next((n["text"] for n in _load_notes() if args[:1] == [str(n["id"])]), "")
+    return f"delete note {' '.join(args)}" + (f": {text[:80]}" if text else "")
 
 
 def cmd_delete_note(state: JarvisState, args: list[str]) -> str:

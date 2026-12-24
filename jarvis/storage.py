@@ -1,10 +1,9 @@
 """Keeping the user's data safe.
 
 Every file Jarvis owns goes through here. A file is replaced in one step, so a
-crash or power cut leaves either the old version or the new one, never half.
-The version before is kept next to it (".bak"). If a file is unreadable anyway,
-it is set aside rather than overwritten, the previous version takes its place,
-and `take_problems()` says so in words the user can be told.
+crash or power cut leaves either the old version or the new one, never half. A
+copy is kept next to it (".bak"). If a file is unreadable anyway, it is set
+aside rather than overwritten, the copy takes its place, and `take_problems()` says so in words the user can be told.
 """
 from __future__ import annotations
 
@@ -33,7 +32,6 @@ def load_json(path: pathlib.Path, default: Any, what: str) -> Any:
     contents for the user ("notes"). The type of `default` is the type expected.
     """
     kind = type(default)
-    backup = path.with_name(path.name + ".bak")
     with _lock:
         if not path.exists():
             return default
@@ -50,14 +48,14 @@ def load_json(path: pathlib.Path, default: Any, what: str) -> Any:
         aside = path.with_name(f"{path.name}.damaged-{stamp}")
         os.replace(path, aside)
         try:
-            data = _read(backup, kind)
+            data = _read(_backup(path), kind)
         except (OSError, ValueError):
             _problems.append(f"The file with your {what} was damaged and I couldn't "
                              f"repair it. I kept it as {aside.name}.")
             return default
         _write(path, data)
-        _problems.append(f"The file with your {what} was damaged. I went back to the "
-                         "previous version, so the latest change may be missing.")
+        _problems.append(f"The file with your {what} was damaged. I repaired it from "
+                         "my copy.")
         return data
 
 
@@ -65,25 +63,32 @@ def save_json(path: pathlib.Path, data: Any, private: bool = False) -> None:
     """Replace `path` with `data`. Raises OSError if it can't be written."""
     with _lock:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            backup = path.with_name(path.name + ".bak")
-            partial = backup.with_name(backup.name + ".tmp")
-            partial.write_bytes(path.read_bytes())
-            if private:
-                os.chmod(partial, 0o600)
-            os.replace(partial, backup)
         _write(path, data, private)
+        _write(_backup(path), data, private)
+
+
+def _backup(path: pathlib.Path) -> pathlib.Path:
+    return path.with_name(path.name + ".bak")
+
+
+def _partial(path: pathlib.Path) -> pathlib.Path:
+    # Per process: a second Jarvis (--text) may be saving the same file
+    return path.with_name(f"{path.name}.{os.getpid()}.tmp")
 
 
 def _write(path: pathlib.Path, data: Any, private: bool = False) -> None:
-    partial = path.with_name(path.name + ".tmp")
+    partial = _partial(path)
     mode = 0o600 if private else 0o644
     fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(partial, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(partial, path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 def take_problems() -> list[str]:
