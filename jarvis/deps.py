@@ -251,9 +251,6 @@ logging.basicConfig(
 )
 log = logging.getLogger("jarvis.core")
 
-if _SOUND_INPUT_ERROR:
-    log.warning("No usable sound input (%s); only text mode will work.", _SOUND_INPUT_ERROR)
-
 # Suppress noisy third-party loggers at startup
 for _noisy in ("faster_whisper", "urllib3", "httpx", "pygame", "httpcore", "asyncio"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
