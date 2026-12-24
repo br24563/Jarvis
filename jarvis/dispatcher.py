@@ -14,7 +14,9 @@ from .models import (
     AiCommandResult, BrainUnavailable, Command, JarvisState, ClarificationNeeded,
 )
 from .commands import _APP_MAP, active_ai, cmd_ask_ai
-from .utils import parse_spoken_duration
+from .agenda import names_days
+from .memory import SPOKEN_ADD
+from .utils import friendly_error, parse_spoken_duration
 
 # Said to end the exchange. Handled here so they are instant and work offline.
 SILENCE_PHRASES = frozenset({
@@ -33,7 +35,7 @@ _NOT_FOR_AI = frozenset({"ask", "enable ai", "disable ai", "toggle ai", "ai mode
 # press / paste / click can submit whatever is on screen: a form, a message,
 # or a command typed into a terminal, which would sidestep "run command".
 _AI_MUST_ASK = frozenset({
-    "empty trash", "delete note", "press", "paste", "click", "double click",
+    "empty trash", "delete note", "forget", "press", "paste", "click", "double click",
     "right click",
 })
 _FOLDER_NAMES = frozenset({
@@ -176,7 +178,7 @@ class Dispatcher:
                 return cn.question
             except Exception as exc:
                 log.exception("Clarification resume raised: %s", exc)
-                return f"Sorry, an error occurred: {exc}"
+                return f"Sorry, that didn't work: {friendly_error(exc)}."
         return None
 
     def _closing(self, query: str) -> str | None:
@@ -208,6 +210,10 @@ class Dispatcher:
                 (cmd.name == "set timer" and parse_spoken_duration(rest)[1])
                 or (cmd.name == "open app" and rest in _APP_MAP)
                 or (cmd.name == "calculate" and _SUM.fullmatch(rest) is not None)
+                or (cmd.name == "add to list" and SPOKEN_ADD.fullmatch(rest) is not None)
+                or (cmd.name == "read list" and rest.endswith(" list")
+                    and len(rest.split()) <= 4)
+                or (cmd.name == "calendar" and names_days(rest))
                 or (cmd.name == "type" and pfx in ("type", "type out"))
                 or (cmd.name == "press"
                     and all(_KEY.fullmatch(k) for k in re.split(r"[\s+]+", rest)))
@@ -224,6 +230,8 @@ class Dispatcher:
         # ── Tier 2: prefix O(P) ───────────────────────────────────────────────
         for pfx, cmd in self._prefix_list:
             if query.startswith(pfx + " ") or query == pfx:
+                if pfx in ("what is", "how much is") and not re.search(r"\d", query):
+                    continue        # a question, not a sum
                 remainder = query[len(pfx):].strip()
                 args = remainder.split() if remainder else []
                 return self._invoke(cmd, query, args=args)
@@ -291,7 +299,7 @@ class Dispatcher:
             return AiCommandResult(f"Not done, more detail needed: {cn.question}", ok=False)
         except Exception as exc:
             log.exception("Command '%s' raised: %s", cmd.name, exc)
-            return AiCommandResult(f'"{cmd.name}" failed: {exc}', ok=False)
+            return AiCommandResult(f'"{cmd.name}" failed: {friendly_error(exc)}', ok=False)
 
     @staticmethod
     def _ai_must_ask(cmd: Command, args: list[str]) -> bool:
@@ -306,9 +314,11 @@ class Dispatcher:
             return target.lower() not in _FOLDER_NAMES and not pathlib.Path(target).is_dir()
         return False
 
-    @staticmethod
-    def _question(cmd: Command, args: list[str]) -> str:
-        return (f'Are you sure you want to "{" ".join([cmd.name, *args])}"? '
+    def _question(self, cmd: Command, args: list[str]) -> str:
+        what = " ".join([cmd.name, *args])
+        if cmd.describe is not None:
+            what = cmd.describe(self.state, args)
+        return (f'Are you sure you want to "{what}"? '
                 'Say "yes" to confirm, or anything else to cancel.')
 
     def _invoke(self, cmd: Command, original: str, args: list[str]) -> str:
@@ -333,4 +343,4 @@ class Dispatcher:
             return cn.question
         except Exception as exc:
             log.exception("Command '%s' raised: %s", cmd.name, exc)
-            return f'Sorry, an error occurred while running "{cmd.name}": {exc}'
+            return f'Sorry, "{cmd.name}" didn\'t work: {friendly_error(exc)}.'

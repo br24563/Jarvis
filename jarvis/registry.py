@@ -6,6 +6,11 @@ from __future__ import annotations
 from .deps import Any, log
 from .models import Command, JarvisState
 from .commands import *  # noqa: F401,F403 -- brings every cmd_* handler into scope
+from .agenda import cmd_briefing, cmd_calendar, cmd_next_event
+from .memory import (
+    cmd_forget, cmd_forget_everything, cmd_list_add, cmd_list_clear, cmd_list_remove,
+    cmd_list_show, cmd_memories, cmd_remember, describe_forget,
+)
 
 
 def register_all_commands(state: JarvisState) -> None:
@@ -319,7 +324,8 @@ def register_all_commands(state: JarvisState) -> None:
         category="timer")
 
     reg(name="list timers", handler=cmd_timer_list,
-        aliases=("show timers", "active timers"),
+        aliases=("show timers", "active timers", "how long is left", "my timers",
+                 "how long is left on my timer"),
         category="timer")
 
     reg(name="cancel timer", handler=cmd_timer_cancel,
@@ -351,7 +357,7 @@ def register_all_commands(state: JarvisState) -> None:
 
     # ── Notes ─────────────────────────────────────────────────────────────────
     reg(name="note", handler=cmd_take_note,
-        prefix=("note", "take note", "remember", "write down", "jot down"),
+        prefix=("note", "take note", "take a note", "make a note", "write down", "jot down"),
         category="notes")
 
     reg(name="read notes", handler=cmd_read_notes,
@@ -360,11 +366,59 @@ def register_all_commands(state: JarvisState) -> None:
 
     reg(name="delete note", handler=cmd_delete_note,
         prefix=("delete note", "remove note"),
-        category="notes")
+        category="notes", describe=describe_delete_note)
 
     reg(name="clear notes", handler=cmd_clear_notes,
         aliases=("delete all notes",),
         category="notes", dangerous=True)
+
+    # ── Memory ────────────────────────────────────────────────────────────────
+    reg(name="remember", handler=cmd_remember,
+        prefix=("remember", "remember that", "don't forget"),
+        category="memory", description="Keep a lasting fact about the user.")
+
+    reg(name="what do you remember", handler=cmd_memories,
+        aliases=("what do you know about me", "my memories", "list memories"),
+        category="memory")
+
+    reg(name="forget", handler=cmd_forget,
+        prefix=("forget", "forget that", "forget about"),
+        category="memory", describe=describe_forget)
+
+    reg(name="forget everything", handler=cmd_forget_everything,
+        aliases=("forget everything about me", "clear your memory"),
+        category="memory", dangerous=True)
+
+    # ── Lists ─────────────────────────────────────────────────────────────────
+    reg(name="add to list", handler=cmd_list_add, prefix=("add",),
+        category="lists", description="Example: add milk and eggs to my shopping list")
+
+    reg(name="read list", handler=cmd_list_show,
+        aliases=("my lists", "what lists do i have"),
+        prefix=("read list", "what's on my", "what is on my"),
+        category="lists")
+
+    reg(name="remove from list", handler=cmd_list_remove,
+        prefix=("remove",), category="lists")
+
+    reg(name="clear list", handler=cmd_list_clear,
+        prefix=("clear list", "clear my", "empty my"), category="lists", dangerous=True)
+
+    # ── The day ───────────────────────────────────────────────────────────────
+    reg(name="calendar", handler=cmd_calendar,
+        aliases=("my calendar", "my schedule", "what's on today", "what's on my calendar"),
+        prefix=("calendar", "what's on my calendar", "what is on my calendar",
+                "what's on", "schedule for", "agenda for"),
+        category="day", description="What's on the user's calendar.")
+
+    reg(name="next event", handler=cmd_next_event,
+        aliases=("next meeting", "what's next", "when is my next meeting"),
+        category="day")
+
+    reg(name="briefing", handler=cmd_briefing,
+        aliases=("brief me", "daily briefing", "my briefing", "give me my briefing",
+                 "what does my day look like", "how does my day look"),
+        category="day", description="Date, weather, calendar and reminders for today.")
 
     # ── Jarvis meta ───────────────────────────────────────────────────────────
     reg(name="set volume", handler=cmd_set_volume,
@@ -497,7 +551,7 @@ def register_all_commands(state: JarvisState) -> None:
 
     # ── Reminders ─────────────────────────────────────────────────────────────
     reg(name="remind me", handler=cmd_reminder_set,
-        prefix=("remind me", "remind me to", "set a reminder", "set reminder",
+        prefix=("remind me", "set a reminder", "set reminder",
                 "reminder for", "create reminder"),
         aliases=("reminder",),
         category="reminders",

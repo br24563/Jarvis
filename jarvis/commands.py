@@ -14,6 +14,8 @@ from .deps import *  # noqa: F401,F403 -- see deps.py module docstring
 from .models import Command, JarvisState, ClarificationNeeded
 from .config import Settings
 from .utils import *  # noqa: F401,F403 -- shared OS-action helpers
+from .storage import data_file, load_json, save_json
+from .when import parse_when
 
 
 # ── §11.1  Time & Date ────────────────────────────────────────────────────────
@@ -458,7 +460,7 @@ def cmd_clipboard_read(state: JarvisState, args: list[str]) -> str:
         state.clipboard_history.append(text)
         return f"Clipboard contains: {preview}"
     except Exception as exc:
-        return f"Could not read clipboard: {exc}"
+        return f"Could not read clipboard: {friendly_error(exc)}."
 
 
 def cmd_clipboard_copy(state: JarvisState, args: list[str]) -> str:
@@ -470,7 +472,7 @@ def cmd_clipboard_copy(state: JarvisState, args: list[str]) -> str:
         state.clipboard_history.append(text)
         return f"Copied to clipboard: {text[:80]}"
     except Exception as exc:
-        return f"Could not copy: {exc}"
+        return f"Could not copy: {friendly_error(exc)}."
 
 
 def cmd_clipboard_clear(state: JarvisState, args: list[str]) -> str:
@@ -478,7 +480,7 @@ def cmd_clipboard_clear(state: JarvisState, args: list[str]) -> str:
         pyperclip.copy("")
         return "Clipboard cleared."
     except Exception as exc:
-        return f"Could not clear clipboard: {exc}"
+        return f"Could not clear clipboard: {friendly_error(exc)}."
 
 
 def cmd_clipboard_history(state: JarvisState, args: list[str]) -> str:
@@ -510,7 +512,7 @@ def cmd_type_text(state: JarvisState, args: list[str]) -> str:
         pyautogui.typewrite(text, interval=0.03)
         return f"Typed: {text[:80]}"
     except Exception as exc:
-        return f"Could not type text: {exc}"
+        return f"Could not type text: {friendly_error(exc)}."
 
 
 def cmd_press_key(state: JarvisState, args: list[str]) -> str:
@@ -524,7 +526,7 @@ def cmd_press_key(state: JarvisState, args: list[str]) -> str:
         ok = _hotkey(*keys) if len(keys) > 1 else _press(keys[0])
         return f"Pressed: {key}" if ok else f'Could not press key "{key}".'
     except Exception as exc:
-        return f'Could not press key "{key}": {exc}'
+        return f'Could not press key "{key}": {friendly_error(exc)}.'
 
 
 def cmd_screenshot(state: JarvisState, args: list[str]) -> str:
@@ -551,7 +553,7 @@ def cmd_scroll(state: JarvisState, args: list[str]) -> str:
         pyautogui.scroll(clicks)
         return f"Scrolled {direction} by {amount}."
     except Exception as exc:
-        return f"Scroll failed: {exc}"
+        return f"Scroll failed: {friendly_error(exc)}."
 
 
 def cmd_click(state: JarvisState, args: list[str]) -> str:
@@ -565,7 +567,7 @@ def cmd_click(state: JarvisState, args: list[str]) -> str:
         pyautogui.click()
         return "Clicked."
     except Exception as exc:
-        return f"Click failed: {exc}"
+        return f"Click failed: {friendly_error(exc)}."
 
 
 def cmd_double_click(state: JarvisState, args: list[str]) -> str:
@@ -575,7 +577,7 @@ def cmd_double_click(state: JarvisState, args: list[str]) -> str:
         pyautogui.doubleClick()
         return "Double-clicked."
     except Exception as exc:
-        return f"Double-click failed: {exc}"
+        return f"Double-click failed: {friendly_error(exc)}."
 
 
 def cmd_undo(state: JarvisState, args: list[str]) -> str:
@@ -704,7 +706,7 @@ def cmd_create_folder(state: JarvisState, args: list[str]) -> str:
         path.mkdir(parents=True, exist_ok=True)
         return f"Created folder: {path}"
     except Exception as exc:
-        return f"Could not create folder: {exc}"
+        return f"Could not create folder: {friendly_error(exc)}."
 
 
 def cmd_delete_file(state: JarvisState, args: list[str]) -> str:
@@ -720,7 +722,7 @@ def cmd_delete_file(state: JarvisState, args: list[str]) -> str:
             path.unlink()
         return f"Deleted: {path}"
     except Exception as exc:
-        return f"Could not delete: {exc}"
+        return f"Could not delete: {friendly_error(exc)}."
 
 
 def cmd_list_files(state: JarvisState, args: list[str]) -> str:
@@ -740,23 +742,45 @@ def cmd_list_files(state: JarvisState, args: list[str]) -> str:
     return "\n".join(lines)
 
 
+_FIND_SECONDS = 6.0
+_FIND_SKIP = {"node_modules", "__pycache__", "venv", "site-packages", "AppData", "Library"}
+
+
 def cmd_find_file(state: JarvisState, args: list[str]) -> str:
+    """Newest matches first, so "the pdf I downloaded yesterday" is near the top."""
     if not args:
         return "Please specify a filename to search for."
-    name = " ".join(args)
-    search_root = pathlib.Path.home()
-    matches: list[str] = []
-    try:
-        for p in search_root.rglob(f"*{name}*"):
-            matches.append(str(p))
-            if len(matches) >= 15:
+    wanted = [w for w in " ".join(args).lower().replace("*", " ").split() if w]
+    if not wanted:
+        return "Please specify part of the file's name."
+    home = pathlib.Path.home()
+    found: list[tuple[float, str]] = []
+    stop_at = time.monotonic() + _FIND_SECONDS
+    # The usual places first, in case time runs out
+    roots = [home / d for d in ("Desktop", "Downloads", "Documents")] + [home]
+    seen: set[str] = set()
+    for root in roots:
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in _FIND_SKIP
+                       and os.path.join(folder, d) not in seen]
+            seen.add(folder)
+            for name in files + dirs:
+                if all(w in name.lower() for w in wanted):
+                    path = os.path.join(folder, name)
+                    try:
+                        found.append((os.path.getmtime(path), path))
+                    except OSError:
+                        continue
+            if time.monotonic() > stop_at:
                 break
-    except PermissionError:
-        pass
-    if not matches:
-        return f'No files found matching "{name}" under {search_root}.'
-    result = f"Found {len(matches)} file(s):\n" + "\n".join(f"  {m}" for m in matches)
-    return result
+    ran_out = time.monotonic() > stop_at
+    note = " I ran out of time, so there may be more." if ran_out else ""
+    if not found:
+        return f'No files found matching "{" ".join(args)}".{note}'
+    lines = [f"Found {len(found)} file{'s' if len(found) != 1 else ''}, newest first:{note}"]
+    for mtime, path in sorted(found, reverse=True)[:10]:
+        lines.append(f"  {path} (changed {datetime.datetime.fromtimestamp(mtime):%A %d %B %Y})")
+    return "\n".join(lines)
 
 
 def cmd_disk_space(state: JarvisState, args: list[str]) -> str:
@@ -772,58 +796,88 @@ def cmd_empty_trash(state: JarvisState, args: list[str]) -> str:
 
 # ── §11.11  Timers & Stopwatch ────────────────────────────────────────────────
 
+_TIMERS_FILE = data_file("timers.json")
+_MAX_TIMER = 7 * 24 * 3600
+
+
+def _save_timers(state: JarvisState) -> None:
+    """Caller holds timers_lock. A timer still runs if this fails."""
+    try:
+        save_json(_TIMERS_FILE, [t for t in state.timers if not t["fired"]])
+    except OSError as exc:
+        log.error("Could not save timers: %s", exc)
+
+
+def restore_timers(state: JarvisState) -> None:
+    """Pick up timers that were running when Jarvis was last closed."""
+    saved = load_json(_TIMERS_FILE, [], "timers")
+    with state.timers_lock:
+        for t in saved:
+            if (isinstance(t, dict) and isinstance(t.get("id"), int)
+                    and isinstance(t.get("end"), (int, float))
+                    and isinstance(t.get("duration"), (int, float))):
+                state.timers.append({"name": "", **t, "fired": False})
+
+
+def timer_name(timer: dict) -> str:
+    """"pasta timer", or "10 minute timer" if it has no name."""
+    if timer.get("name"):
+        return f"{timer['name']} timer"
+    # "1 hour and 30 minutes" -> "1 hour and 30 minute timer"
+    return re.sub(r"s$", "", spoken_duration(timer["duration"])) + " timer"
+
+
 def cmd_timer_set(state: JarvisState, args: list[str]) -> str:
     text = " ".join(args)
     secs = _duration_to_seconds(text)
     if secs is None or secs <= 0:
-        return "I couldn't parse the duration. Try: set timer 5 minutes."
+        return "I couldn't tell how long. Try: set a timer for 5 minutes."
+    if secs > _MAX_TIMER:
+        return "That's too long for a timer. Ask me for a reminder instead."
+    name = re.sub(r"^(?:(?:for|to|called|named|the|my|a|an) )+", "", strip_duration(text) + " ")
+    name = re.sub(r"\b(?:timer|for|please)\b", "", name).strip(" ,.")[:60]
 
-    end_time = time.time() + secs
     with state.timers_lock:
-        timer_id = len(state.timers) + 1
-        state.timers.append({"id": timer_id, "end": end_time, "duration": secs, "fired": False})
-
-    h, rem = divmod(secs, 3600)
-    m, s = divmod(rem, 60)
-    parts = []
-    if h:
-        parts.append(f"{h} hour{'s' if h != 1 else ''}")
-    if m:
-        parts.append(f"{m} minute{'s' if m != 1 else ''}")
-    if s:
-        parts.append(f"{s} second{'s' if s != 1 else ''}")
-    return f"Timer #{timer_id} set for {' '.join(parts)}."
+        timer_id = max((t["id"] for t in state.timers if not t["fired"]), default=0) + 1
+        state.timers = [t for t in state.timers if not t["fired"]]
+        state.timers.append({"id": timer_id, "end": time.time() + secs,
+                             "duration": secs, "name": name, "fired": False})
+        _save_timers(state)
+    called = f" for {name}" if name else ""
+    return f"Timer #{timer_id}{called} set for {spoken_duration(secs)}."
 
 
 def cmd_timer_list(state: JarvisState, args: list[str]) -> str:
     with state.timers_lock:
-        active = [t for t in state.timers if not t["fired"]]
+        active = sorted((t for t in state.timers if not t["fired"]), key=lambda t: t["end"])
     if not active:
         return "No active timers."
     now = time.time()
-    lines = ["Active timers:"]
-    for t in active:
-        remaining = max(0, int(t["end"] - now))
-        h, rem = divmod(remaining, 3600)
-        m, s = divmod(rem, 60)
-        lines.append(f"  Timer #{t['id']}: {h:02d}:{m:02d}:{s:02d} remaining")
-    return "\n".join(lines)
+    return "\n".join(f"Timer #{t['id']}, {timer_name(t)}: {spoken_duration(t['end'] - now)} left."
+                     for t in active)
 
 
 def cmd_timer_cancel(state: JarvisState, args: list[str]) -> str:
+    which = re.sub(r"\b(?:the|my|timer|for|number)\b|#", " ", " ".join(args).lower())
+    which = " ".join(which.split())
     with state.timers_lock:
-        if args and args[0].isdigit():
-            tid = int(args[0])
-            for t in state.timers:
-                if t["id"] == tid:
-                    t["fired"] = True
-                    return f"Timer #{tid} cancelled."
-            return f"Timer #{tid} not found."
-        # Cancel all
-        count = sum(1 for t in state.timers if not t["fired"])
-        for t in state.timers:
+        active = [t for t in state.timers if not t["fired"]]
+        if which in ("", "all", "s"):
+            chosen = active
+        elif which.isdigit():
+            chosen = [t for t in active if t["id"] == int(which)]
+        else:
+            chosen = [t for t in active if which in timer_name(t)]
+        if which not in ("", "all", "s") and not chosen:
+            return f"There's no timer {which}."
+        for t in chosen:
             t["fired"] = True
-        return f"Cancelled {count} active timer(s)."
+        _save_timers(state)
+    if not chosen:
+        return "No active timers."
+    if len(chosen) == 1:
+        return f"Cancelled the {timer_name(chosen[0])}."
+    return f"Cancelled {len(chosen)} timers."
 
 
 def cmd_stopwatch_start(state: JarvisState, args: list[str]) -> str:
@@ -853,6 +907,16 @@ def cmd_stopwatch_read(state: JarvisState, args: list[str]) -> str:
 
 # ── §11.12  Math & Conversions ────────────────────────────────────────────────
 
+def _bounded_power(a: float, b: float) -> float:
+    """a ** b, refusing results so large that working them out would freeze Jarvis."""
+    if abs(a) > 1 and b * math.log2(abs(a)) > 1000:
+        raise OverflowError("result too large")
+    result = a ** b
+    if isinstance(result, complex):
+        raise ValueError("no real answer")
+    return result
+
+
 _SAFE_CALC_BINOPS = {
     ast.Add: lambda a, b: a + b,
     ast.Sub: lambda a, b: a - b,
@@ -860,7 +924,7 @@ _SAFE_CALC_BINOPS = {
     ast.Div: lambda a, b: a / b,
     ast.FloorDiv: lambda a, b: a // b,
     ast.Mod: lambda a, b: a % b,
-    ast.Pow: lambda a, b: a ** b,
+    ast.Pow: lambda a, b: _bounded_power(a, b),
 }
 _SAFE_CALC_UNARYOPS = {
     ast.UAdd: lambda a: +a,
@@ -937,8 +1001,11 @@ def cmd_calculate(state: JarvisState, args: list[str]) -> str:
 
     try:
         result = _safe_calc(expr)
+        float(result)       # too big to work with is too big to say
     except ZeroDivisionError:
         return f'Cannot divide by zero: "{original}"'
+    except OverflowError:
+        return "That number is too big for me."
     except Exception:
         return f'Could not evaluate: "{original}"'
 
@@ -946,6 +1013,8 @@ def cmd_calculate(state: JarvisState, args: list[str]) -> str:
         result_str = str(int(result)) if result.is_integer() else f"{result:.6g}"
     else:
         result_str = str(result)
+    if len(result_str) > 16:
+        result_str = f"about {float(result):.4g}"
     return f"{original} = {result_str}"
 
 
@@ -994,21 +1063,16 @@ def cmd_convert(state: JarvisState, args: list[str]) -> str:
 
 # ── §11.13  Notes & Reminders ────────────────────────────────────────────────
 
-_NOTES_FILE = pathlib.Path.home() / ".jarvis" / "notes.json"
+_NOTES_FILE = data_file("notes.json")
 
 
 def _load_notes() -> list[dict]:
-    if _NOTES_FILE.exists():
-        try:
-            return json.loads(_NOTES_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return []
+    notes = load_json(_NOTES_FILE, [], "notes")
+    return [n for n in notes if isinstance(n, dict) and "id" in n and "text" in n]
 
 
 def _save_notes(notes: list[dict]) -> None:
-    _NOTES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _NOTES_FILE.write_text(json.dumps(notes, indent=2), encoding="utf-8")
+    save_json(_NOTES_FILE, notes)
 
 
 def cmd_take_note(state: JarvisState, args: list[str]) -> str:
@@ -1017,7 +1081,7 @@ def cmd_take_note(state: JarvisState, args: list[str]) -> str:
     text = " ".join(args)
     notes = _load_notes()
     entry = {
-        "id": len(notes) + 1,
+        "id": max((n["id"] for n in notes), default=0) + 1,
         "text": text,
         "ts": datetime.datetime.now().isoformat(timespec="seconds"),
     }
@@ -1032,8 +1096,13 @@ def cmd_read_notes(state: JarvisState, args: list[str]) -> str:
         return "You have no saved notes."
     lines = [f"You have {len(notes)} note(s):"]
     for n in notes[-10:]:
-        lines.append(f"  #{n['id']} [{n['ts'][:10]}]: {n['text'][:80]}")
+        lines.append(f"  #{n['id']} [{n.get('ts', '')[:10]}]: {n['text'][:200]}")
     return "\n".join(lines)
+
+
+def describe_delete_note(state: JarvisState, args: list[str]) -> str:
+    text = next((n["text"] for n in _load_notes() if args[:1] == [str(n["id"])]), "")
+    return f"delete note {' '.join(args)}" + (f": {text[:80]}" if text else "")
 
 
 def cmd_delete_note(state: JarvisState, args: list[str]) -> str:
@@ -1171,7 +1240,7 @@ def cmd_ask_ai(state: JarvisState, args: list[str]) -> str:
     except requests.exceptions.ConnectionError:
         return "Could not reach the AI endpoint. Is it running?"
     except Exception as exc:
-        return f"AI request failed: {exc}"
+        return f"AI request failed: {friendly_error(exc)}."
 
     return _extract_ai_reply(data)
 
@@ -1251,7 +1320,7 @@ def cmd_flip_coin(state: JarvisState, args: list[str]) -> str:
 
 def cmd_roll_dice(state: JarvisState, args: list[str]) -> str:
     import random
-    sides = int(args[0]) if args and args[0].isdigit() else 6
+    sides = max(2, int(args[0])) if args and args[0].isdigit() else 6
     result = random.randint(1, sides)
     return f"Rolled a d{sides}: {result}."
 
@@ -1259,7 +1328,7 @@ def cmd_roll_dice(state: JarvisState, args: list[str]) -> str:
 def cmd_random_number(state: JarvisState, args: list[str]) -> str:
     import random
     nums = [int(a) for a in args if a.isdigit()]
-    lo, hi = (nums[0], nums[1]) if len(nums) >= 2 else (1, 100)
+    lo, hi = sorted(nums[:2]) if len(nums) >= 2 else (1, 100)
     return f"Random number between {lo} and {hi}: {random.randint(lo, hi)}."
 
 
@@ -1492,7 +1561,7 @@ def cmd_uppercase(state: JarvisState, args: list[str]) -> str:
         pyperclip.copy(result)
         return f"Uppercased and copied: {result[:80]}"
     except Exception as exc:
-        return f"Error: {exc}"
+        return f"Error: {friendly_error(exc)}."
 
 
 def cmd_lowercase(state: JarvisState, args: list[str]) -> str:
@@ -1502,27 +1571,30 @@ def cmd_lowercase(state: JarvisState, args: list[str]) -> str:
         pyperclip.copy(result)
         return f"Lowercased and copied: {result[:80]}"
     except Exception as exc:
-        return f"Error: {exc}"
+        return f"Error: {friendly_error(exc)}."
 
 
 # ── §11.19  Reminders ────────────────────────────────────────────────────────
 
-_REMINDERS_FILE = pathlib.Path.home() / ".jarvis" / "reminders.json"
+_REMINDERS_FILE = data_file("reminders.json")
 
 
 def _load_reminders() -> list[dict]:
     """Load reminders from disk (cold path only)."""
-    if _REMINDERS_FILE.exists():
+    good = []
+    for r in load_json(_REMINDERS_FILE, [], "reminders"):
         try:
-            return json.loads(_REMINDERS_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return []
+            datetime.datetime.fromisoformat(r["time"])
+            good.append({"fired": False, "repeat": None, **r, "id": int(r["id"]),
+                         "message": str(r["message"])})
+        except (KeyError, TypeError, ValueError) as exc:
+            # One unusable entry must not stop all the others from firing
+            log.error("Skipping an unreadable reminder %r: %s", r, exc)
+    return good
 
 
 def _save_reminders(reminders: list[dict]) -> None:
-    _REMINDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _REMINDERS_FILE.write_text(json.dumps(reminders, indent=2), encoding="utf-8")
+    save_json(_REMINDERS_FILE, [r for r in reminders if not r["fired"]])
 
 
 def _get_reminders(state: "JarvisState") -> list[dict]:
@@ -1541,94 +1613,40 @@ def _put_reminders(state: "JarvisState", reminders: list[dict]) -> None:
 
 
 def _parse_reminder_time(text: str) -> datetime.datetime | None:
-    """
-    Parse natural language time expressions into a datetime.
-    Handles: "3pm", "3:30pm", "15:30", "in 10 minutes", "in 2 hours",
-             "tomorrow at 9am", "225 pm" (Whisper mis-transcription of 2:25pm).
-    """
-    now = datetime.datetime.now()
-    text = text.lower().strip()
-
-    # An exact date and time (how the AI expresses "Friday at two")
-    m = re.search(r'\b(\d{4}-\d{2}-\d{2})[ t](\d{2}:\d{2})\b', text)
-    if m:
-        try:
-            return datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}")
-        except ValueError:
-            return None
-
-    # Fix common Whisper mis-transcriptions: "225 pm" → "2:25 pm"
-    text = re.sub(r'\b(\d)(\d{2})\s*(am|pm)\b', r'\1:\2 \3', text)
-    # "225pm" → "2:25pm"
-    text = re.sub(r'\b(\d)(\d{2})(am|pm)\b', r'\1:\2\3', text)
-
-    # "in X minutes/hours"
-    m = re.search(r'in\s+(\d+)\s*(minute|min|hour|hr)s?', text)
-    if m:
-        val = int(m.group(1))
-        unit = m.group(2)
-        delta = datetime.timedelta(minutes=val) if unit.startswith('m') else datetime.timedelta(hours=val)
-        return now + delta
-
-    # "tomorrow at ..." — strip "tomorrow" and recurse
-    if 'tomorrow' in text:
-        text2 = re.sub(r'tomorrow\s*(at\s*)?', '', text).strip()
-        t = _parse_reminder_time(text2)
-        if t:
-            # A clock time already past today has been moved to tomorrow
-            # below; adding a day to that would land a day late.
-            if t.date() > now.date():
-                return t
-            return t + datetime.timedelta(days=1)
-
-    # Time patterns: "3:25 pm", "3:25pm", "15:25", "3pm", "3 pm"
-    # Each tuple: (pattern, has_minutes_group, ampm_group_index_or_None).
-    # The am/pm capture group sits at a different index depending on
-    # whether the pattern also captures minutes — using a fixed group
-    # index for all three previously meant "3pm" (no minutes) picked up
-    # the wrong group, silently found no am/pm marker, and defaulted to
-    # AM regardless of what was actually said.
-    patterns = [
-        (r'(\d{1,2}):(\d{2})\s*(am|pm)', True, 3),
-        (r'(\d{1,2})\s*(am|pm)', False, 2),
-        (r'(\d{1,2}):(\d{2})', True, None),
-    ]
-    for pat, has_minutes, ampm_group in patterns:
-        m = re.search(pat, text)
-        if m:
-            hour = int(m.group(1))
-            minute = int(m.group(2)) if has_minutes else 0
-            ampm = m.group(ampm_group) if ampm_group else None
-            if ampm:
-                if ampm == 'pm' and hour != 12:
-                    hour += 12
-                elif ampm == 'am' and hour == 12:
-                    hour = 0
-            target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            if target <= now:
-                target += datetime.timedelta(days=1)
-            return target
-
-    return None
+    """The moment described by `text`, or None. See when.py."""
+    return parse_when(text, datetime.datetime.now()).time
 
 
-def _finalize_reminder(state: JarvisState, message: str, target: datetime.datetime) -> str:
+_REPEAT_WORDS = {"daily": "every day", "weekdays": "every weekday"}
+
+
+def _spoken_day(t: datetime.datetime) -> str:
+    """" on Friday", " on Sunday 31 January", or "" for today."""
+    days = (t.date() - datetime.date.today()).days
+    if days == 0:
+        return ""
+    if days == 1:
+        return " tomorrow"
+    return f" on {t:%A}" if 0 < days < 7 else f" on {t:%A} {t.day} {t:%B}"
+
+
+def _finalize_reminder(
+    state: JarvisState, message: str, target: datetime.datetime, repeat: str | None = None,
+) -> str:
     """Shared by cmd_reminder_set and its ClarificationNeeded resume path."""
+    if target <= datetime.datetime.now():
+        return "That time has already passed, so I didn't set the reminder."
     with state.reminders_lock:
         reminders = _get_reminders(state)
         rid = max((r["id"] for r in reminders), default=0) + 1
-        reminder = {
-            "id": rid,
-            "message": message,
-            "time": target.isoformat(),
-            "fired": False,
-        }
-        reminders.append(reminder)
+        reminders.append({"id": rid, "message": message, "time": target.isoformat(),
+                          "repeat": repeat, "fired": False})
         _put_reminders(state, reminders)
 
-    time_str = target.strftime("%I:%M %p")
-    date_str = "" if target.date() == datetime.date.today() else f" on {target.strftime('%A')}"
-    return f"Reminder #{rid} set for {time_str}{date_str}: {message}."
+    if repeat:
+        how_often = _REPEAT_WORDS.get(repeat, f"every {target:%A}")
+        return f"Reminder #{rid} set for {target:%I:%M %p} {how_often}: {message}."
+    return f"Reminder #{rid} set for {target:%I:%M %p}{_spoken_day(target)}: {message}."
 
 
 def cmd_reminder_set(state: JarvisState, args: list[str]) -> str:
@@ -1636,36 +1654,25 @@ def cmd_reminder_set(state: JarvisState, args: list[str]) -> str:
     Set a reminder. Examples:
       remind me to call John at 3pm
       set a reminder for 2:25 pm to take medication
-      remind me in 30 minutes to stretch
+      remind me every weekday at 8 to take my pills
 
-    If no time can be parsed, asks a follow-up question instead of just
-    failing — see ClarificationNeeded. The `message` already extracted
-    here is captured in the closure below, so the follow-up answer only
-    ever needs to be interpreted as a time, never re-merged with the
-    original phrase (which is what a naive "concatenate and re-parse
-    from scratch" approach would require, and get subtly wrong whenever
-    the follow-up answer lacks a glue word like "at").
+    If no time can be found, asks for one (see ClarificationNeeded). What to
+    remind of is captured in the closure below, so the answer only has to be
+    understood as a time.
     """
-    text = " ".join(args).lower()
-
-    # Extract message: look for "to <message>", "about <message>", etc.
-    msg_match = re.search(
-        r'\b(?:to|about|that|for)\s+(.+?)(?:\s+(?:at|in|@)\s+[\d]|$)', text
-    )
-    message = (msg_match.group(1).strip() if msg_match else text.strip()) or "your reminder"
-
-    # Parse the time
-    target = _parse_reminder_time(text)
-    if target is None:
+    when = parse_when(" ".join(args), datetime.datetime.now())
+    message = re.sub(r"^(?:(?:me|to|about|that|for|please)\s+)+", "", when.rest + " ").strip(" ,.")
+    message = message or "your reminder"
+    if when.time is None:
         def _resume(state: JarvisState, answer: str) -> str:
-            new_target = _parse_reminder_time(answer.lower())
-            if new_target is None:
+            later = parse_when(answer, datetime.datetime.now())
+            if later.time is None:
                 return (
                     "I still couldn't parse a time — I've dropped that "
                     "reminder. Try again with something like 'remind me "
                     "to stretch in 30 minutes'."
                 )
-            return _finalize_reminder(state, message, new_target)
+            return _finalize_reminder(state, message, later.time, later.repeat or when.repeat)
 
         prompt_subject = f" to {message}" if message != "your reminder" else ""
         raise ClarificationNeeded(
@@ -1673,30 +1680,26 @@ def cmd_reminder_set(state: JarvisState, args: list[str]) -> str:
             "For example: '3pm' or 'in 30 minutes'.",
             resume=_resume,
         )
+    return _finalize_reminder(state, message, when.time, when.repeat)
 
-    return _finalize_reminder(state, message, target)
+
+def upcoming_reminders(state: JarvisState) -> list[dict]:
+    with state.reminders_lock:
+        return sorted((dict(r) for r in _get_reminders(state) if not r["fired"]),
+                      key=lambda r: r["time"])
 
 
 def cmd_reminder_list(state: JarvisState, args: list[str]) -> str:
-    with state.reminders_lock:
-        reminders = _get_reminders(state)
-        active = [r for r in reminders if not r["fired"]]
+    active = upcoming_reminders(state)
     if not active:
         return "You have no active reminders."
-    now = datetime.datetime.now()
-    lines = [f"You have {len(active)} active reminder(s):"]
-    for r in sorted(active, key=lambda x: x["time"]):
+    lines = [f"You have {len(active)} active reminder{'s' if len(active) != 1 else ''}:"]
+    for r in active:
         t = datetime.datetime.fromisoformat(r["time"])
-        diff = t - now
-        mins = int(diff.total_seconds() / 60)
-        if mins < 0:
-            when = "overdue"
-        elif mins < 60:
-            when = f"in {mins} min"
-        elif mins < 1440:
-            when = t.strftime("at %I:%M %p")
+        if r.get("repeat"):
+            when = f"{t:%I:%M %p} " + _REPEAT_WORDS.get(r["repeat"], f"every {t:%A}")
         else:
-            when = t.strftime("on %a at %I:%M %p")
+            when = f"{t:%I:%M %p}{_spoken_day(t) or ' today'}"
         lines.append(f"  #{r['id']} [{when}]: {r['message']}")
     return "\n".join(lines)
 
@@ -1726,7 +1729,9 @@ def cmd_reminder_cancel(state: JarvisState, args: list[str]) -> str:
 # ── §11.20  Weather (live via wttr.in) ───────────────────────────────────────
 
 def cmd_weather_now(state: JarvisState, args: list[str]) -> str:
-    location = "+".join(args) if args else ""
+    import urllib.parse
+    place = " ".join(args) or state.settings.home_location
+    location = urllib.parse.quote(place)
     try:
         url = f"https://wttr.in/{location}?format=j1"
         r = requests.get(url, timeout=state.settings.http_timeout)
@@ -1748,11 +1753,13 @@ def cmd_weather_now(state: JarvisState, args: list[str]) -> str:
             f"Humidity {humidity}%, wind {wind_kmph} km/h."
         )
     except Exception as exc:
-        return f"Could not fetch weather: {exc}"
+        return f"Could not fetch weather: {friendly_error(exc)}."
 
 
 def cmd_weather_forecast(state: JarvisState, args: list[str]) -> str:
-    location = "+".join(args) if args else ""
+    import urllib.parse
+    place = " ".join(args) or state.settings.home_location
+    location = urllib.parse.quote(place)
     try:
         url = f"https://wttr.in/{location}?format=j1"
         r = requests.get(url, timeout=state.settings.http_timeout)
@@ -1769,7 +1776,7 @@ def cmd_weather_forecast(state: JarvisState, args: list[str]) -> str:
             lines.append(f"  {date_str}: {desc}, {min_f}–{max_f}°F")
         return "\n".join(lines)
     except Exception as exc:
-        return f"Could not fetch forecast: {exc}"
+        return f"Could not fetch forecast: {friendly_error(exc)}."
 
 
 # ── §11.21  Quick info lookups ────────────────────────────────────────────────
@@ -1800,7 +1807,7 @@ def cmd_define(state: JarvisState, args: list[str]) -> str:
             result += f" — e.g. {example}"
         return result
     except Exception as exc:
-        return f"Dictionary lookup failed: {exc}"
+        return f"Dictionary lookup failed: {friendly_error(exc)}."
 
 
 def cmd_synonym(state: JarvisState, args: list[str]) -> str:
@@ -1824,7 +1831,7 @@ def cmd_synonym(state: JarvisState, args: list[str]) -> str:
             return f'No synonyms found for "{word}".'
         return f'Synonyms for "{word}": {", ".join(syns)}'
     except Exception as exc:
-        return f"Synonym lookup failed: {exc}"
+        return f"Synonym lookup failed: {friendly_error(exc)}."
 
 
 def cmd_stock(state: JarvisState, args: list[str]) -> str:
@@ -1848,7 +1855,7 @@ def cmd_stock(state: JarvisState, args: list[str]) -> str:
             f"{direction} {abs(change):.2f} ({abs(pct):.2f}%) today."
         )
     except Exception as exc:
-        return f"Could not fetch stock data for {ticker}: {exc}"
+        return f"Could not fetch stock data for {ticker}: {friendly_error(exc)}."
 
 
 def cmd_crypto(state: JarvisState, args: list[str]) -> str:
@@ -1880,7 +1887,7 @@ def cmd_crypto(state: JarvisState, args: list[str]) -> str:
         direction = "▲" if change >= 0 else "▼"
         return f"{query.capitalize()}: ${price:,.2f} {direction} {abs(change):.2f}% in 24h."
     except Exception as exc:
-        return f"Could not fetch crypto price: {exc}"
+        return f"Could not fetch crypto price: {friendly_error(exc)}."
 
 
 def cmd_ip_lookup(state: JarvisState, args: list[str]) -> str:
@@ -1894,7 +1901,7 @@ def cmd_ip_lookup(state: JarvisState, args: list[str]) -> str:
         country = geo.get("country_name", "")
         return f"Your public IP is {ip} — {city}, {region}, {country}."
     except Exception as exc:
-        return f"IP lookup failed: {exc}"
+        return f"IP lookup failed: {friendly_error(exc)}."
 
 
 def cmd_speedtest(state: JarvisState, args: list[str]) -> str:
@@ -2144,7 +2151,7 @@ def cmd_email_compose(state: JarvisState, args: list[str]) -> str:
             subprocess.Popen(["xdg-open", mailto])
         return f"Opening email composer{': ' + subject if subject else ''}."
     except Exception as exc:
-        return f"Could not open email client: {exc}"
+        return f"Could not open email client: {friendly_error(exc)}."
 
 
 # ── §11.27  Math (extended) ───────────────────────────────────────────────────
@@ -2170,6 +2177,8 @@ def cmd_prime_check(state: JarvisState, args: list[str]) -> str:
     n = int(nums[0])
     if n < 2:
         return f"{n} is not prime."
+    if n > 10 ** 12:
+        return "That number is too big for me to check."
     for i in range(2, int(n ** 0.5) + 1):
         if n % i == 0:
             return f"{n} is not prime ({n} = {i} × {n // i})."
@@ -2181,8 +2190,10 @@ def cmd_factorial(state: JarvisState, args: list[str]) -> str:
     if not nums:
         return "Please provide a number. Example: factorial 10"
     n = int(nums[0])
+    if n > 170:
+        return f"The factorial of {n} is too big for me."
     if n > 20:
-        return f"{n}! = {math.factorial(n)}"
+        return f"{n}! = about {float(math.factorial(n)):.4g}"
     return f"{n}! = {math.factorial(n)}"
 
 
@@ -2200,7 +2211,11 @@ def cmd_power(state: JarvisState, args: list[str]) -> str:
     text = " ".join(args)
     m = re.search(r"([\d.]+)\s*(?:to the power of|raised to|\*\*|\^)\s*([\d.]+)", text, re.I)
     if m:
-        return f"{m.group(1)}^{m.group(2)} = {float(m.group(1)) ** float(m.group(2)):.6g}"
+        try:
+            power = _bounded_power(float(m.group(1)), float(m.group(2)))
+        except OverflowError:
+            return "That number is too big for me."
+        return f"{m.group(1)}^{m.group(2)} = {power:.6g}"
     m = re.search(r"([\d.]+)\s+squared", text, re.I)
     if m:
         n = float(m.group(1))

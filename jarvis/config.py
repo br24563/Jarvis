@@ -1,9 +1,10 @@
 """Settings: the single source of truth for all runtime configuration."""
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from .deps import dataclass, field, pathlib, json, log
+from .deps import dataclass, field, pathlib, log
+from .storage import data_file, load_json, save_json
 
 
 @dataclass
@@ -11,6 +12,11 @@ class Settings:
     # Chosen per run on the command line (or forced when there is no mic).
     # Never saved: one `--text` run used to turn voice mode off for good.
     TRANSIENT: ClassVar[tuple[str, ...]] = ("text_mode", "always_listen")
+    CHOICES: ClassVar[dict[str, tuple[str, ...]]] = {
+        "ai_provider": ("auto", "claude", "local", "off"),
+        "ai_effort": ("low", "medium", "high", "xhigh", "max"),
+        "whisper_device": ("cpu", "cuda", "auto"),
+    }
 
     # ── Identity ──────────────────────────────────────────────────────────────
     assistant_name: str = "Jarvis"
@@ -69,6 +75,12 @@ class Settings:
     confirm_dangerous: bool = True            # prompt before destructive ops
     max_history: int = 200                    # command history length
 
+    # ── You ───────────────────────────────────────────────────────────────────
+    home_location: str = ""                   # for weather; empty = guess from the internet connection
+    briefing_time: str = ""                   # "08:00" = give the daily briefing then; empty = only when asked
+    briefing_weekdays_only: bool = False
+    meeting_heads_up_minutes: int = 10        # 0 = don't announce meetings
+
     # ── Networking ────────────────────────────────────────────────────────────
     http_timeout: int = 10                    # seconds
 
@@ -101,35 +113,63 @@ class Settings:
         self.tts_cache_dir.mkdir(parents=True, exist_ok=True)
 
     def save(self, path: pathlib.Path | None = None) -> None:
-        p = path or (pathlib.Path.home() / ".jarvis" / "settings.json")
-        p.parent.mkdir(parents=True, exist_ok=True)
+        """Save to `path`, or to wherever these settings were loaded from."""
+        p = path or getattr(self, "_path", None) or data_file("settings.json")
         data = {
-            k: str(v) if isinstance(v, pathlib.Path) else v
+            k: str(v) if isinstance(v, pathlib.Path) else list(v) if isinstance(v, tuple) else v
             for k, v in self.__dict__.items()
             if not k.startswith("_") and k not in self.TRANSIENT
         }
-        new_content = json.dumps(data, indent=2)
-        # Skip write if nothing changed (avoids disk I/O on clean exits)
-        if p.exists() and p.read_text(encoding="utf-8") == new_content:
-            log.debug("Settings unchanged — skipping save.")
-            return
-        p.write_text(new_content, encoding="utf-8")
-        log.info("Settings saved → %s", p)
+        try:
+            if p.exists() and load_json(p, {}, "settings") == data:
+                return
+            save_json(p, data)
+            log.info("Settings saved → %s", p)
+        except OSError as exc:
+            log.error("Could not save settings: %s", exc)
 
     @classmethod
     def load(cls, path: pathlib.Path | None = None) -> "Settings":
-        p = path or (pathlib.Path.home() / ".jarvis" / "settings.json")
-        if not p.exists():
-            return cls()
+        p = path or data_file("settings.json")
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-            for key in ("cache_dir", "tts_cache_dir"):
-                if key in raw:
-                    raw[key] = pathlib.Path(raw[key])
-            if "wake_words" in raw and isinstance(raw["wake_words"], list):
-                raw["wake_words"] = tuple(raw["wake_words"])
-            return cls(**{k: v for k, v in raw.items()
-                          if k in cls.__dataclass_fields__ and k not in cls.TRANSIENT})
-        except Exception as exc:
-            log.warning("Could not load settings (%s); using defaults.", exc)
-            return cls()
+            raw = load_json(p, {}, "settings")
+        except OSError as exc:
+            log.warning("Could not read settings (%s); using defaults.", exc)
+            raw = {}
+        settings = cls()
+        for key, value in raw.items():
+            if key not in cls.__dataclass_fields__ or key in cls.TRANSIENT:
+                continue
+            try:
+                setattr(settings, key, cls._checked(key, value, getattr(settings, key)))
+            except (TypeError, ValueError):
+                # One bad value costs that value, not all the others
+                log.warning("Setting %s can't be %r; using %r.", key, value,
+                            getattr(settings, key))
+        settings.__post_init__()
+        settings._path = p
+        return settings
+
+    @classmethod
+    def _checked(cls, key: str, value: Any, default: Any) -> Any:
+        """`value` in the type of `default`. Raises if it doesn't fit."""
+        if key in cls.CHOICES and value not in cls.CHOICES[key]:
+            raise ValueError(key)
+        if key == "mic_index":
+            return None if value is None else int(value)
+        if isinstance(default, pathlib.Path):
+            return pathlib.Path(value)
+        if isinstance(default, tuple):
+            words = tuple(str(w).lower() for w in value) if isinstance(value, list) else ()
+            if not words:
+                raise ValueError(key)
+            return words
+        if isinstance(default, bool) or isinstance(value, bool):
+            if type(default) is not type(value):
+                raise TypeError(key)
+            return value
+        if isinstance(default, float) and isinstance(value, (int, float)):
+            return float(value)
+        if type(value) is not type(default):
+            raise TypeError(key)
+        return value

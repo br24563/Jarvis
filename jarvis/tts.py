@@ -7,6 +7,7 @@ be cut off with interrupt().
 """
 from __future__ import annotations
 
+from . import local_voice
 from .deps import edge_tts, pygame, asyncio, threading, time, re, pathlib, hashlib, log
 from .models import JarvisState
 
@@ -24,6 +25,10 @@ def _tts_cache_key(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]", "_", text.lower())[:60]
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     return f"{slug}_{digest}.mp3"
+
+
+ONLINE_TIMEOUT = 8.0      # seconds to wait for an online voice
+STAY_OFFLINE = 60.0       # then use the local one this long before trying again
 
 
 class TTSEngine:
@@ -49,6 +54,7 @@ class TTSEngine:
         # Phrases and replies being said or waiting -> outlives an interrupt?
         self._holders: dict[object, bool] = {}
         self._saying = ""
+        self._offline_until = 0.0
         self.epoch = 0             # goes up by one with every interrupt()
         # In-memory cache: text → path (avoids disk hash on every speak())
         self._mem_cache: dict[str, pathlib.Path] = {}
@@ -134,17 +140,32 @@ class TTSEngine:
             known.touch(exist_ok=True)  # bump mtime for LRU eviction
             self._mem_cache[text] = known
             return known
+        if time.monotonic() < self._offline_until:
+            return self._prepare_locally(text)
         out = known if cache else self.state.mk_temp(".mp3")
         # Written elsewhere first: a half-written file must never look cached
         partial = self.state.mk_temp(".part.mp3")
         try:
-            asyncio.run(self._synthesize(text, partial))
+            asyncio.run(asyncio.wait_for(self._synthesize(text, partial), ONLINE_TIMEOUT))
             partial.replace(out)
+        except Exception as exc:
+            if not local_voice.available():
+                raise
+            log.warning("Online voice failed (%s: %s); using the local one.",
+                        type(exc).__name__, exc)
+            self._offline_until = time.monotonic() + STAY_OFFLINE
+            return self._prepare_locally(text)
         finally:
             self.state.drop_temp(partial)
         if cache:
             self._mem_cache[text] = out
             self._prune_disk_cache()
+        return out
+
+    def _prepare_locally(self, text: str) -> pathlib.Path:
+        """Never cached, so the better voice is back as soon as it can be."""
+        out = self.state.mk_temp(".wav")
+        local_voice.synthesize(text, out)
         return out
 
     def play(self, text: str, path: pathlib.Path, epoch: int) -> None:

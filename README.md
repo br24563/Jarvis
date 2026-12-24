@@ -17,6 +17,13 @@ commands itself. Without an AI, Jarvis still works on its built-in phrases.
 - **A real conversation** — it starts talking before the answer is finished,
   you can cut it off with "stop" or its name, and for 8 seconds after a reply
   you can follow up without the wake word.
+- **Remembers** — your preferences and people, shopping and to-do lists, timers
+  and reminders all survive a restart. See [Memory and lists](#memory-and-lists).
+- **Knows your day** — reads your calendar, warns you before meetings, and gives
+  you a daily briefing. See [Your day](#your-day).
+- **Hard to break** — your data is never half-written, a lost microphone or
+  connection is noticed and recovered from, and without internet it speaks with
+  the computer's own voice.
 - **Asks first** — anything the AI wants to do that deletes, shuts down, runs a
   program or presses keys needs your "yes", every time.
 - **Offline speech-to-text** — faster-whisper, no audio ever leaves your machine.
@@ -56,7 +63,7 @@ commands itself. Without an AI, Jarvis still works on its built-in phrases.
 
 | OS      | Packages                                                              |
 |---------|-------------------------------------------------------------------------|
-| Linux   | `portaudio19-dev libportaudio2` (audio), `gnome-screenshot` (screenshots), `playerctl` (media keys), `wmctrl xdotool` (window mgmt), `pulseaudio-utils` (volume) |
+| Linux   | `portaudio19-dev libportaudio2` (audio), `gnome-screenshot` (screenshots), `playerctl` (media keys), `wmctrl xdotool` (window mgmt), `pulseaudio-utils` (volume), `espeak-ng` (voice without internet) |
 | macOS   | `brew install portaudio`                                              |
 | Windows | none required; install `pywin32` (see below) for native window management |
 
@@ -114,6 +121,8 @@ python -m jarvis --selftest       # check every subsystem and report pass/fail
 | `--wakeword-model NAME` | openwakeword model name (default `hey_jarvis`)     |
 | `--wakeword-threshold FLOAT` | Wake-word confidence threshold, 0.0-1.0 (default `0.5`) |
 | `--ai auto\|claude\|local\|off` | Which AI understands what the built-in phrases don't (default `auto`) |
+| `--add-calendar` / `--remove-calendars` | Connect a calendar / forget all of them, then exit |
+| `--autostart on\|off` | Start Jarvis when you sign in to your computer, then exit |
 | `--config PATH`   | Path to a `settings.json` to load/save                  |
 | `--list-mics`     | List microphones and exit                                |
 | `--test-mic`      | Record 3s, report levels + transcript, then exit         |
@@ -163,13 +172,56 @@ says goes to Microsoft, whose online voices it uses. Say "disable AI" to stop
 the first.
 
 **What it may do on its own.** It can use Jarvis's commands, but only you can
-approve deleting, emptying the trash, shutting down, restarting, sleeping,
+approve deleting, forgetting, emptying the trash, shutting down, restarting, sleeping,
 closing processes, running shell commands, pressing keys, pasting, clicking, or
 opening an app Jarvis doesn't know. The question always names the exact target.
 
 **Interrupting on loudspeakers.** There is no echo cancellation, so a loud
 Jarvis can drown out your "stop". Headphones, a lower volume or the
 [wake-word model](#wake-word-detection) help.
+
+## Memory and lists
+
+| Say | What happens |
+|---|---|
+| "Remember that I like my coffee black" | Kept for good, on this computer |
+| "What do you remember?" / "Forget that I like coffee" | Shows or removes it |
+| "Forget everything" | Removes all of it, after a "yes" |
+| "Add milk and eggs to my shopping list" | Any list name works |
+| "What's on my shopping list?" / "Remove milk from my shopping list" | |
+| "Set a timer for ten minutes for the pasta" / "How long is left?" | Named timers |
+| "Remind me every weekday at 8 to take my pills" | Also "every day", "every Tuesday", "on Friday at 2", "in half an hour" |
+
+With Claude on, it also remembers lasting things you mention, and what it
+remembers is sent along at the start of each conversation.
+
+## Your day
+
+Connect a calendar once. Google, Outlook and Apple calendars all offer a private
+iCal address, and Jarvis tells you where to find it:
+
+```bash
+python -m jarvis --add-calendar
+```
+
+Then ask "What's on tomorrow?", "When is my next meeting?" or "Brief me". Jarvis
+can read your calendar but not change it. Changes can take a while to arrive;
+with Google it can be hours. Anyone with that address can read your calendar, so
+Jarvis keeps it in its own private file and never shows, logs or sends it. The
+events themselves go to Anthropic when you ask Claude about them.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `briefing_time` | empty | `"08:00"` gives the briefing by itself every day |
+| `briefing_weekdays_only` | `false` | Not at weekends |
+| `meeting_heads_up_minutes` | `10` | How long before a meeting to speak up; `0` for never |
+| `home_location` | empty | Your town, for the weather; otherwise guessed from your connection |
+
+To have Jarvis start with your computer:
+
+```bash
+python -m jarvis --autostart on
+```
 
 ## Wake-word detection
 
@@ -239,6 +291,12 @@ jarvis/
 ├── stt.py           # sounddevice capture + faster-whisper transcription
 ├── conversation.py    # whose turn it is: wake word, follow-ups, interruptions
 ├── brain.py            # Claude, with Jarvis's commands as its tool
+├── memory.py           # lasting facts and lists
+├── agenda.py           # calendar, meeting reminders, daily briefing
+├── when.py             # "every weekday at 8", "in half an hour"
+├── storage.py          # saving data safely and repairing it
+├── local_voice.py      # the computer's own voice, for when there's no internet
+├── startup.py          # start with the computer, run only once
 ├── speech.py            # speaks an answer while it is still being written
 ├── wakeword.py       # optional openWakeWord audio-level wake-word detection
 ├── dispatcher.py    # instant command, AI, or matching; asks before risky actions

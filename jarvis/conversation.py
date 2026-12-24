@@ -18,6 +18,7 @@ from .stt import STTEngine
 
 ANSWER_WINDOW = 15.0      # seconds to answer a question Jarvis asked
 COMMAND_WINDOW = 8.0      # seconds to start speaking after the wake word
+MIC_RETRY = 5.0           # seconds between looks for a missing microphone
 SAME_BREATH = 1.0         # "Jarvis, <command>" without waiting for a "Yes?"
 
 
@@ -57,7 +58,7 @@ class VoiceLoop:
                     self._worker = None
                     self._reply_finished()
                 text = self._next_request()
-                self._errors = 0
+                self._microphone_works()
             except Exception as exc:
                 self._device_error(exc)
                 continue
@@ -175,12 +176,21 @@ class VoiceLoop:
 
     # ── Trouble with the microphone ───────────────────────────────────────────
     def _device_error(self, exc: Exception) -> None:
-        log.warning("Listen error: %s", exc)
         self._errors += 1
-        if self._errors >= 5:
-            self._errors = 0
-            log.error("Too many consecutive mic errors. Check your microphone.")
-            self.tts.speak("I'm having trouble with the microphone.")
-            time.sleep(3)
-        else:
+        if self._errors < 5:
+            log.warning("Listen error: %s", exc)
             time.sleep(0.05)
+            return
+        if self._errors == 5:
+            # Once. It may stay unplugged for hours
+            log.error("Microphone lost: %s", exc)
+            print("\n⚠️  I can't hear anything: the microphone isn't working.\n")
+            self.tts.speak("I've lost the microphone. I'll keep looking for it.")
+        time.sleep(MIC_RETRY)
+        self.stt.reconnect()
+
+    def _microphone_works(self) -> None:
+        if self._errors >= 5:
+            log.info("Microphone is back.")
+            self.tts.speak("I can hear you again.")
+        self._errors = 0

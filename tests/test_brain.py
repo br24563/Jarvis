@@ -431,3 +431,15 @@ def test_fallback_only_where_supported(brain, claude, state, model, has_fallback
     claude.script = [reply(text("Hi."))]
     brain.ask("hello")
     assert ("fallbacks" in claude.requests[0]) is has_fallback
+
+
+def test_memories_open_every_conversation_and_never_change_it(brain, claude, dispatcher):
+    dispatcher.dispatch("remember my sister is called Ana")
+    claude.script = [reply(text("Hi.")), reply(text("Yes."))]
+    brain.ask("hello")
+    dispatcher.dispatch("remember I like tea")
+    brain.ask("who is Ana")
+    first, second = (r["messages"] for r in claude.requests)
+    assert "called ana" in json.dumps(first)
+    assert second[:1] == first and "called ana" not in json.dumps(second[-1])
+    assert claude.requests[0]["system"] == claude.requests[1]["system"]

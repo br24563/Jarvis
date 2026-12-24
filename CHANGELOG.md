@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased] — Memory, your day, and sturdiness
+
+- **Memory**: "remember that ...", "what do you remember", "forget ...".
+  ("Remember ..." used to take a note; say "take a note" for that.)
+- **Lists**, **named timers**, and **repeating reminders** ("every weekday at 8").
+- **Calendar** (read-only, by private iCal address), a heads-up before meetings,
+  and a **daily briefing**, on request or at a set time.
+- `--autostart on` starts Jarvis with your computer.
+- **Nothing is lost**: files are replaced in one step with a copy kept. A damaged
+  file used to be silently replaced by an empty one; now it is repaired, kept,
+  and mentioned. Timers survive a restart, and missed alerts are caught up on.
+- **Nothing goes quiet**: one bad reminder or audio hiccup used to stop all
+  future alerts. Without internet the computer's own voice takes over. A lost
+  microphone is announced once and picked up again when it returns.
+- **Nothing freezes**: huge powers and factorials are refused; file search stops
+  after a few seconds and lists the newest first.
+- Errors are spoken in plain words instead of library messages.
+- Deleting a note could delete two, because numbers were reused.
+- One wrong value in `settings.json` no longer discards all the others, and
+  `--config` saves to the file it loaded.
+- Background noise is no longer heard as "Thank you."
+- Only one Jarvis listens at a time. Logs older than two weeks are removed.
+
 ## [Unreleased] — Understanding and conversation
 
 - **Claude understands what the built-in phrases don't**, and can use Jarvis's
