@@ -66,7 +66,7 @@ class Dispatcher:
         Dispatch *text* to a command handler.
         Returns the response string (never raises).
         """
-        query = text.strip().lower().strip(" .!?")
+        query = text.strip().lower().replace("’", "'").strip(" .!?")
 
         # ── Pending confirmation for a dangerous command ────────────────────────
         # A dangerous command's first invocation only *stages* it (see

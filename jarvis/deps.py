@@ -136,6 +136,10 @@ rapidfuzz_mod = _try_import("rapidfuzz")
 # all, since it isn't in requirements.txt.
 openwakeword_mod = _try_import_optional("openwakeword")
 
+# anthropic: the Claude SDK. Optional at runtime so an existing install without
+# it still starts; see brain.create_brain().
+anthropic = _try_import_optional("anthropic")
+
 if _missing:
     print(
         "ERROR: The following packages are missing. "
@@ -262,7 +266,7 @@ __all__ = [
     'speech_recognition', 'faster_whisper_mod', 'edge_tts_mod', 'pygame_mod',
     'sounddevice_mod', 'soundfile_mod', 'numpy_mod', 'requests_mod',
     'psutil_mod', 'pyautogui_mod', 'pyperclip_mod', 'rapidfuzz_mod',
-    'openwakeword_mod', '_HAS_OPENWAKEWORD',
+    'openwakeword_mod', '_HAS_OPENWAKEWORD', 'anthropic',
     # platform capability flags
     'OS_NAME', 'IS_WINDOWS', 'IS_LINUX', 'IS_MACOS',
     '_HAS_WIN32', '_HAS_WINREG', '_HAS_WMCTRL', '_HAS_XDOTOOL', '_HAS_OSASCRIPT',
