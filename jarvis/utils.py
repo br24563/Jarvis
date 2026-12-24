@@ -70,6 +70,20 @@ def _number_value(text: str) -> float:
     return sum(_TENS.get(w, _UNITS.get(w, 0)) for w in text.split())
 
 
+def _plain_duration(text: str) -> str:
+    text = re.sub(r"[-,]", " ", text.lower())
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\bhalf an? hour\b", "30 minutes", text)
+    return re.sub(r"\b(?:a )?quarter of an hour\b", "15 minutes", text)
+
+
+def strip_duration(text: str) -> str:
+    """`text` without its duration: "10 minutes for the pasta" -> "for the pasta"."""
+    rest = _DURATION_PART.sub("\0", _plain_duration(text))
+    rest = re.sub(r"\0(?:\s*(?:and\s*)?\0)*", " ", rest)
+    return re.sub(r"\s+", " ", rest).strip()
+
+
 def parse_spoken_duration(text: str) -> tuple[int | None, bool]:
     """
     Parse a duration the way people say it ("ten minutes", "an hour and a
@@ -78,11 +92,7 @@ def parse_spoken_duration(text: str) -> tuple[int | None, bool]:
     "10 minutes" from "10 minutes to check the oven", where something the
     user said would otherwise be dropped silently.
     """
-    text = re.sub(r"[-,]", " ", text.lower())
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"\bhalf an? hour\b", "30 minutes", text)
-    text = re.sub(r"\bquarter of an hour\b", "15 minutes", text)
-
+    text = _plain_duration(text)
     total = 0.0
     found = False
     for m in _DURATION_PART.finditer(text):
@@ -97,6 +107,42 @@ def parse_spoken_duration(text: str) -> tuple[int | None, bool]:
     leftover = _DURATION_PART.sub(" ", text)
     leftover = re.sub(r"\b(?:for|and|of)\b", " ", leftover)
     return round(total), not leftover.strip()
+
+
+def spoken_duration(seconds: float) -> str:
+    """5400 -> "1 hour and 30 minutes"."""
+    seconds = max(0, round(seconds))
+    d, rem = divmod(seconds, 86400)
+    h, rem = divmod(rem, 3600)
+    m, sec = divmod(rem, 60)
+    parts = [f"{n} {unit}{'s' if n != 1 else ''}"
+             for n, unit in ((d, "day"), (h, "hour"), (m, "minute"), (sec, "second")) if n]
+    if len(parts) > 2:
+        parts = parts[:2]        # nobody needs the seconds of "2 hours and 5 minutes"
+    return " and ".join(parts) or "0 seconds"
+
+
+def friendly_error(exc: BaseException) -> str:
+    """
+    Why something failed, in words fit to be read aloud. Ends without a full
+    stop so it can finish a sentence. The details go to the log.
+    """
+    log.warning("%s: %s", type(exc).__name__, exc)
+    if isinstance(exc, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+        return "I can't get online right now"
+    if isinstance(exc, requests.exceptions.HTTPError):
+        return "that service isn't answering properly right now"
+    if isinstance(exc, (requests.exceptions.RequestException, KeyError, IndexError)):
+        return "I got an answer I couldn't make sense of"
+    if isinstance(exc, pyperclip.PyperclipException):
+        return "the clipboard isn't available on this computer"
+    if isinstance(exc, FileNotFoundError):
+        return "it isn't there"
+    if isinstance(exc, PermissionError):
+        return "I don't have permission"
+    if isinstance(exc, OSError) and exc.errno == 28:
+        return "the disk is full"
+    return str(exc).split("\n")[0][:120].rstrip(". ") or type(exc).__name__
 
 
 def _open_url(url: str) -> None:
@@ -715,7 +761,7 @@ __all__ = [
     '_date_str',
     '_yes_no',
     '_bytes_to_human',
-    '_duration_to_seconds', 'parse_spoken_duration',
+    '_duration_to_seconds', 'spoken_duration', 'friendly_error', 'parse_spoken_duration', 'strip_duration',
     '_open_url',
     '_run_shell',
     '_find_executable',

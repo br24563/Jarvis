@@ -6,7 +6,7 @@ from __future__ import annotations
 from .deps import time, threading, signal, pygame, IS_WINDOWS, Any, log
 from .config import Settings
 from .models import JarvisState
-from .commands import active_ai
+from .commands import active_ai, restore_timers
 from .tts import TTSEngine
 from .speech import SpeechStream
 from .brain import create_brain
@@ -15,7 +15,7 @@ from .stt import STTEngine
 from .wakeword import WakeWordEngine
 from .dispatcher import Dispatcher
 from .registry import register_all_commands
-from .timers import _timer_monitor, _reminder_monitor
+from .timers import due_reminders, due_timers, watch
 
 
 class JarvisApp:
@@ -104,21 +104,9 @@ class JarvisApp:
         if not IS_WINDOWS:
             signal.signal(signal.SIGTERM, self._handle_sigint)
 
-        # Background timer thread
-        self._timer_thread = threading.Thread(
-            target=_timer_monitor,
-            args=(self.state, self.tts),
-            daemon=True,
-        )
-        self._timer_thread.start()
-
-        # Background reminder thread
-        self._reminder_thread = threading.Thread(
-            target=_reminder_monitor,
-            args=(self.state, self.tts),
-            daemon=True,
-        )
-        self._reminder_thread.start()
+        restore_timers(self.state)
+        watch(self.state, self.tts, "timers", lambda: due_timers(self.state), every=0.5)
+        watch(self.state, self.tts, "reminders", lambda: due_reminders(self.state), every=5)
 
     def _handle_sigint(self, sig: int, frame: Any) -> None:
         log.info("Received interrupt signal.")

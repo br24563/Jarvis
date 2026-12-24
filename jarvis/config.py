@@ -69,6 +69,12 @@ class Settings:
     confirm_dangerous: bool = True            # prompt before destructive ops
     max_history: int = 200                    # command history length
 
+    # ── You ───────────────────────────────────────────────────────────────────
+    home_location: str = ""                   # for weather; empty = guess from the internet connection
+    briefing_time: str = ""                   # "08:00" = give the daily briefing then; empty = only when asked
+    briefing_weekdays_only: bool = False
+    meeting_heads_up_minutes: int = 10        # 0 = don't announce meetings
+
     # ── Networking ────────────────────────────────────────────────────────────
     http_timeout: int = 10                    # seconds
 

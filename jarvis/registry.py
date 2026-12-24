@@ -319,7 +319,8 @@ def register_all_commands(state: JarvisState) -> None:
         category="timer")
 
     reg(name="list timers", handler=cmd_timer_list,
-        aliases=("show timers", "active timers"),
+        aliases=("show timers", "active timers", "how long is left", "my timers",
+                 "how long is left on my timer"),
         category="timer")
 
     reg(name="cancel timer", handler=cmd_timer_cancel,
@@ -497,7 +498,7 @@ def register_all_commands(state: JarvisState) -> None:
 
     # ── Reminders ─────────────────────────────────────────────────────────────
     reg(name="remind me", handler=cmd_reminder_set,
-        prefix=("remind me", "remind me to", "set a reminder", "set reminder",
+        prefix=("remind me", "set a reminder", "set reminder",
                 "reminder for", "create reminder"),
         aliases=("reminder",),
         category="reminders",

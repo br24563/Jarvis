@@ -1,67 +1,89 @@
-"""Background daemon threads that poll for due timers and reminders and
-speak an alert when they fire.
+"""Background threads that say things at the right moment: timers, reminders,
+and whatever else is registered with `watch`.
+
+Nothing here may ever stop: a failed announcement or a bad entry is logged, and
+the next check goes ahead.
 """
 from __future__ import annotations
 
-from .deps import time, datetime, log
+from .commands import (
+    _get_reminders, _put_reminders, _save_timers, _spoken_day, timer_name,
+)
+from .deps import Any, Callable, datetime, log, threading, time
 from .models import JarvisState
-from .tts import TTSEngine
-from .commands import _get_reminders, _put_reminders
+from .utils import spoken_duration
+from .when import next_time
+
+LATE = 120      # seconds after which an alert is said to be late
 
 
-def _timer_monitor(state: JarvisState, tts: TTSEngine) -> None:
-    """Background thread that fires timer alerts."""
-    while state.running:
-        now = time.time()
-        due = []
-        with state.timers_lock:
-            for timer in state.timers:
-                if not timer["fired"] and now >= timer["end"]:
-                    timer["fired"] = True
-                    due.append(timer)
-        # Speak outside the lock — tts.speak() blocks for as long as the
-        # clip takes to play, and holding timers_lock that whole time would
-        # make cmd_timer_set/list/cancel wait on it unnecessarily.
-        for timer in due:
-            tid = timer["id"]
-            secs = timer["duration"]
-            h, rem = divmod(secs, 3600)
-            m, s = divmod(rem, 60)
-            parts = []
-            if h:
-                parts.append(f"{h} hour{'s' if h != 1 else ''}")
-            if m:
-                parts.append(f"{m} minute{'s' if m != 1 else ''}")
-            if s and not parts:
-                parts.append(f"{s} second{'s' if s != 1 else ''}")
-            msg = f"Timer #{tid} is done! {''.join(parts)} have elapsed."
-            log.info("TIMER ALERT: %s", msg)
-            print(f"\n🔔  {msg}")
-            tts.speak(msg)
-        time.sleep(0.5)
+def due_timers(state: JarvisState) -> list[str]:
+    now = time.time()
+    with state.timers_lock:
+        due = [t for t in state.timers if not t["fired"] and now >= t["end"]]
+        for t in due:
+            t["fired"] = True
+        if due:
+            _save_timers(state)
+    messages = []
+    for t in due:
+        late = now - t["end"]
+        if late > LATE:
+            messages.append(f"Your {timer_name(t)} finished {spoken_duration(late)} ago, "
+                            "while I was off.")
+        else:
+            messages.append(f"Your {timer_name(t)} is done!")
+    return messages
 
 
-def _reminder_monitor(state: JarvisState, tts: TTSEngine) -> None:
-    """Background thread that fires reminder alerts."""
-    while state.running:
-        now = datetime.datetime.now()
-        due = []
-        with state.reminders_lock:
-            reminders = _get_reminders(state)
-            changed = False
-            for r in reminders:
-                if not r["fired"]:
-                    r_time = datetime.datetime.fromisoformat(r["time"])
-                    if now >= r_time:
-                        r["fired"] = True
-                        changed = True
-                        due.append(r)
-            if changed:
-                _put_reminders(state, reminders)
-        # Speak outside the lock — see note in _timer_monitor above.
-        for r in due:
-            msg = f"Reminder: {r['message']}"
-            log.info("REMINDER ALERT: %s", msg)
-            print(f"\n🔔  {msg}")
-            tts.speak(msg)
-        time.sleep(15)  # check every 15 seconds
+def due_reminders(state: JarvisState) -> list[str]:
+    now = datetime.datetime.now()
+    messages = []
+    with state.reminders_lock:
+        reminders = _get_reminders(state)
+        for r in reminders:
+            if r["fired"]:
+                continue
+            at = datetime.datetime.fromisoformat(r["time"])
+            if now < at:
+                continue
+            if r.get("repeat"):
+                r["time"] = next_time(at, r["repeat"], now).isoformat()
+            else:
+                r["fired"] = True
+            if (now - at).total_seconds() > LATE:
+                messages.append(f"You missed a reminder from {at:%I:%M %p}"
+                                f"{_spoken_day(at)}: {r['message']}")
+            else:
+                messages.append(f"Reminder: {r['message']}")
+        if messages:
+            _put_reminders(state, reminders)
+    return messages
+
+
+def watch(
+    state: JarvisState, tts: Any, name: str, check: Callable[[], list[str]], every: float,
+) -> threading.Thread:
+    """Run `check` every `every` seconds and say whatever it returns."""
+    def loop() -> None:
+        failed = False
+        while state.running:
+            try:
+                messages = check()
+                failed = False
+            except Exception as exc:
+                if not failed:      # once, not every few seconds for hours
+                    log.exception("Checking %s failed: %s", name, exc)
+                failed, messages = True, []
+            for message in messages:
+                log.info("ALERT (%s): %s", name, message)
+                print(f"\n🔔  {message}")
+                try:
+                    tts.speak(message)
+                except Exception as exc:
+                    log.error("Could not say an alert: %s", exc)
+            time.sleep(every)
+
+    thread = threading.Thread(target=loop, name=name, daemon=True)
+    thread.start()
+    return thread

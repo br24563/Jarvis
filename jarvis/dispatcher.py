@@ -14,7 +14,7 @@ from .models import (
     AiCommandResult, BrainUnavailable, Command, JarvisState, ClarificationNeeded,
 )
 from .commands import _APP_MAP, active_ai, cmd_ask_ai
-from .utils import parse_spoken_duration
+from .utils import friendly_error, parse_spoken_duration
 
 # Said to end the exchange. Handled here so they are instant and work offline.
 SILENCE_PHRASES = frozenset({
@@ -176,7 +176,7 @@ class Dispatcher:
                 return cn.question
             except Exception as exc:
                 log.exception("Clarification resume raised: %s", exc)
-                return f"Sorry, an error occurred: {exc}"
+                return f"Sorry, that didn't work: {friendly_error(exc)}."
         return None
 
     def _closing(self, query: str) -> str | None:
@@ -291,7 +291,7 @@ class Dispatcher:
             return AiCommandResult(f"Not done, more detail needed: {cn.question}", ok=False)
         except Exception as exc:
             log.exception("Command '%s' raised: %s", cmd.name, exc)
-            return AiCommandResult(f'"{cmd.name}" failed: {exc}', ok=False)
+            return AiCommandResult(f'"{cmd.name}" failed: {friendly_error(exc)}', ok=False)
 
     @staticmethod
     def _ai_must_ask(cmd: Command, args: list[str]) -> bool:
@@ -333,4 +333,4 @@ class Dispatcher:
             return cn.question
         except Exception as exc:
             log.exception("Command '%s' raised: %s", cmd.name, exc)
-            return f'Sorry, an error occurred while running "{cmd.name}": {exc}'
+            return f'Sorry, "{cmd.name}" didn\'t work: {friendly_error(exc)}.'

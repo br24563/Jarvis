@@ -24,9 +24,12 @@ def _isolated_user_files(tmp_path_factory, monkeypatch):
     Jarvis to read out later (and the test that did it failed on a second run).
     """
     import jarvis.commands as commands
+    import jarvis.storage as storage
 
     home = tmp_path_factory.mktemp("jarvis_home")
-    for name in ("_REMINDERS_FILE", "_NOTES_FILE"):
+    monkeypatch.setattr(storage, "DATA_DIR", home)
+    storage.take_problems()
+    for name in ("_REMINDERS_FILE", "_NOTES_FILE", "_TIMERS_FILE"):
         monkeypatch.setattr(commands, name, home / getattr(commands, name).name)
     # No test may use real credentials or reach the real AI service.
     for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
