@@ -5,8 +5,12 @@ Windows (PyAudio) and other platforms (sounddevice).
 """
 from __future__ import annotations
 
-from .deps import sr, WhisperModel, sd, sf, np, queue, threading, time, tempfile, pathlib, log, IS_WINDOWS, fuzz
+from collections import deque
+from typing import Callable
+
+from .deps import sr, WhisperModel, sd, sf, np, queue, threading, time, tempfile, pathlib, re, log, IS_WINDOWS, fuzz
 from .models import JarvisState
+from .dispatcher import SILENCE_PHRASES
 
 
 def _pick_best_windows_mic() -> int | None:
@@ -94,6 +98,30 @@ class AudioDeviceError(Exception):
     timeout in continuous listening and should never trigger backoff).
     Callers use this distinction to back off only on real device trouble.
     """
+
+
+def classify_interrupt(
+    heard: str, saying: str, wake_words: tuple[str, ...],
+) -> str | None:
+    """
+    Decide whether something heard while Jarvis is talking is the user cutting
+    in: "stop", "wake" or None.
+
+    `saying` is what Jarvis itself is saying at the time. The microphone picks
+    that up too, so a word in it never counts. Only the exact wake word counts,
+    not its usual mishearings: "Paris" in an answer is not "Jarvis".
+    """
+    def words(t: str) -> str:
+        return " ".join(re.findall(r"[a-z0-9']+", t.lower().replace("’", "'")))
+
+    heard, saying = f" {words(heard)} ", f" {words(saying)} "
+    if " stop " in heard and " stop " not in saying:
+        return "stop"
+    if heard.strip() in SILENCE_PHRASES and heard not in saying:
+        return "stop"
+    if any(f" {w} " in heard and f" {w} " not in saying for w in map(words, wake_words)):
+        return "wake"
+    return None
 
 
 class STTEngine:
@@ -240,12 +268,15 @@ class STTEngine:
                 pass
             self._stream = None
 
-    def listen_for_wake_word(self, wake_engine: "WakeWordEngine") -> bool:
+    def listen_for_wake_word(
+        self, wake_engine: "WakeWordEngine", abort: Callable[[], bool] | None = None,
+    ) -> bool:
         """
         Continuously read small chunks from the persistent stream and feed
         them to `wake_engine` until its confidence score crosses
         `settings.wakeword_threshold`, or `self.state.running` goes False
-        (clean shutdown). Returns True on detection, False on shutdown.
+        (clean shutdown), or `abort()` says to do something else. Returns
+        True on detection, False otherwise.
 
         This is the cheap, continuous path: each iteration is one small
         ONNX inference call on ~80ms of audio, versus the old approach of
@@ -261,7 +292,7 @@ class STTEngine:
             return False
 
         consecutive_errors = 0
-        while self.state.running:
+        while self.state.running and not (abort is not None and abort()):
             try:
                 chunk, overflowed = self._stream.read(FRAME_SAMPLES)
                 if overflowed:
@@ -285,9 +316,90 @@ class STTEngine:
                 time.sleep(0.05)
         return False
 
-    def _record_phrase(self) -> np.ndarray | None:
+    def settle(self) -> None:
+        """Let the last of Jarvis's own voice die away, unheard."""
+        if self._open_stream():
+            try:
+                self._stream.read(int(self.WHISPER_RATE * 0.25))
+            except Exception as exc:
+                self.close_stream()
+                raise AudioDeviceError(str(exc)) from exc
+
+    def listen_for_interrupt(
+        self,
+        is_busy: Callable[[], bool],
+        now_saying: Callable[[], str],
+        wake_engine: "WakeWordEngine | None" = None,
+    ) -> str | None:
         """
-        Record one phrase from the persistent stream.
+        Listen while Jarvis is thinking or talking (`is_busy()`). Returns
+        "stop" or "wake" as soon as the user cuts in, None once Jarvis is done.
+
+        The wake word is caught by sound if that model is loaded. Everything
+        loud enough is also transcribed, two seconds at a time at most, so
+        "stop" gets through even while Jarvis's own voice fills the room.
+        """
+        from .wakeword import FRAME_SAMPLES  # local import avoids a cycle
+
+        if not self._open_stream():
+            raise AudioDeviceError("could not open audio input stream")
+
+        chunk_secs = FRAME_SAMPLES / self.WHISPER_RATE
+        max_chunks, max_quiet = round(2.0 / chunk_secs), round(0.3 / chunk_secs)
+        frames: list[np.ndarray] = []
+        loud = quiet = 0
+        said: list[str] = []     # what Jarvis said around this stretch of audio
+
+        while is_busy() and self.state.running:
+            saying = now_saying()
+            if saying and saying not in said[-1:]:
+                said = [*said[-2:], saying]
+            try:
+                chunk, _ = self._stream.read(FRAME_SAMPLES)
+            except Exception as exc:
+                self.close_stream()
+                raise AudioDeviceError(str(exc)) from exc
+
+            if wake_engine is not None and wake_engine.available:
+                if (wake_engine.process_chunk(chunk) >= self.cfg.wakeword_threshold
+                        and classify_interrupt(self.cfg.wake_words[0], " ".join(said),
+                                               self.cfg.wake_words)):
+                    log.info("Wake word heard while busy.")
+                    return "wake"
+
+            if float(np.sqrt(np.mean(chunk ** 2))) > self._noise_level:
+                frames.append(chunk.copy())
+                loud += 1
+                quiet = 0
+            elif frames:
+                frames.append(chunk.copy())
+                quiet += 1
+
+            if frames and (quiet >= max_quiet or len(frames) >= max_chunks):
+                audio = np.concatenate(frames, axis=0).flatten()
+                worth_it = loud >= 2     # a single loud chunk is a click or a knock
+                frames, loud, quiet = [], 0, 0
+                if worth_it:
+                    try:
+                        heard = self._transcribe(audio)
+                    except Exception as exc:
+                        log.warning("Transcription error: %s", exc)
+                        continue
+                    kind = classify_interrupt(heard, " ".join(said), self.cfg.wake_words)
+                    if kind:
+                        log.info("Interrupted (%s): %r", kind, heard)
+                        return kind
+        return None
+
+    def _record_phrase(
+        self,
+        onset_timeout: float | None = None,
+        abort: Callable[[], bool] | None = None,
+    ) -> np.ndarray | None:
+        """
+        Record one phrase from the persistent stream. Gives up and returns
+        None if nobody starts speaking within `onset_timeout` seconds, or if
+        `abort()` turns true before anyone does.
         Waits for VAD onset, records until silence, returns float32 array.
         No stream open/close overhead — the stream stays open between calls.
 
@@ -305,9 +417,19 @@ class STTEngine:
         frames: list[np.ndarray] = []
         silence_count = 0
         speaking = False
+        waited = 0
+        # Speech starts softly: keep the moment before it got loud enough, or
+        # the first sound of the sentence is lost
+        before: deque = deque(maxlen=2)
 
         try:
             while True:
+                if not speaking:
+                    if abort is not None and abort():
+                        return None
+                    if onset_timeout is not None and waited * 0.1 >= onset_timeout:
+                        return None
+                    waited += 1
                 chunk, overflowed = self._stream.read(self._chunk_size)
                 if overflowed:
                     log.debug("Audio buffer overflow — stream too slow.")
@@ -316,6 +438,7 @@ class STTEngine:
                 if rms > self._noise_level:
                     if not speaking:
                         speaking = True
+                        frames.extend(before)
                         log.debug("Speech start (RMS=%.4f)", rms)
                     frames.append(chunk.copy())
                     silence_count = 0
@@ -324,7 +447,8 @@ class STTEngine:
                     silence_count += 1
                     if silence_count >= MAX_SILENCE_CHUNKS:
                         break
-                # else: pre-speech silence — don't record, keep looping
+                else:
+                    before.append(chunk.copy())
 
                 if len(frames) >= MAX_PHRASE_CHUNKS:
                     break
@@ -357,10 +481,15 @@ class STTEngine:
         log.debug("Whisper → %r", text)
         return text
 
-    def listen_once(self) -> str | None:
+    def listen_once(
+        self,
+        onset_timeout: float | None = None,
+        abort: Callable[[], bool] | None = None,
+    ) -> str | None:
         """
         Wait for speech, record it, transcribe it.
-        Returns transcription string or None if nothing heard.
+        Returns transcription string or None if nothing heard (see
+        _record_phrase for the two ways of giving up early).
         """
         if self.state.microphone is None:
             log.error("listen_once called but no audio device is available.")
@@ -369,7 +498,7 @@ class STTEngine:
         if not self._calibrated:
             self.calibrate()
 
-        audio = self._record_phrase()
+        audio = self._record_phrase(onset_timeout, abort)
         if audio is None or len(audio) == 0:
             return None
 

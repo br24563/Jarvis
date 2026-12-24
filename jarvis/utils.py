@@ -39,19 +39,64 @@ def _bytes_to_human(n: int) -> str:
 
 def _duration_to_seconds(text: str) -> int | None:
     """Parse "5 minutes", "30 seconds", "1 hour 30 minutes" etc."""
-    total = 0
-    patterns = [
-        (r"(\d+)\s*h(?:our)?s?", 3600),
-        (r"(\d+)\s*m(?:in(?:ute)?)?s?", 60),
-        (r"(\d+)\s*s(?:ec(?:ond)?)?s?", 1),
-    ]
+    return parse_spoken_duration(text)[0]
+
+
+_UNITS = {"zero": 0, "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
+          "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+          "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+          "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+          "nineteen": 19}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+         "seventy": 70, "eighty": 80, "ninety": 90}
+_NUM = (
+    r"(?:\d+(?:\.\d+)?"
+    r"|(?:(?:a|one|two|three) )?hundred"
+    r"|(?:" + "|".join(_TENS) + r")(?: (?:one|two|three|four|five|six|seven|eight|nine)\b)?"
+    r"|(?:" + "|".join(sorted(_UNITS, key=len, reverse=True)) + r")\b)"
+)
+_DURATION_PART = re.compile(
+    rf"\b(?P<num>{_NUM})(?P<half1> and a half)?\s*"
+    r"(?P<unit>hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b"
+    r"(?P<half2> and a half)?"
+)
+
+
+def _number_value(text: str) -> float:
+    if text[0].isdigit():
+        return float(text)
+    if text.endswith("hundred"):
+        return 100 * _UNITS.get(text.split()[0], 1)
+    return sum(_TENS.get(w, _UNITS.get(w, 0)) for w in text.split())
+
+
+def parse_spoken_duration(text: str) -> tuple[int | None, bool]:
+    """
+    Parse a duration the way people say it ("ten minutes", "an hour and a
+    half", "1.5 hours"). Returns (seconds, whole_text_understood); seconds is
+    None when there is no duration at all. The flag lets a caller tell
+    "10 minutes" from "10 minutes to check the oven", where something the
+    user said would otherwise be dropped silently.
+    """
+    text = re.sub(r"[-,]", " ", text.lower())
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\bhalf an? hour\b", "30 minutes", text)
+    text = re.sub(r"\bquarter of an hour\b", "15 minutes", text)
+
+    total = 0.0
     found = False
-    for pat, mult in patterns:
-        m = re.search(pat, text)
-        if m:
-            total += int(m.group(1)) * mult
-            found = True
-    return total if found else None
+    for m in _DURATION_PART.finditer(text):
+        unit = {"h": 3600, "m": 60, "s": 1}[m.group("unit")[0]]
+        value = _number_value(m.group("num"))
+        if m.group("half1") or m.group("half2"):
+            value += 0.5
+        total += value * unit
+        found = True
+    if not found:
+        return None, False
+    leftover = _DURATION_PART.sub(" ", text)
+    leftover = re.sub(r"\b(?:for|and|of)\b", " ", leftover)
+    return round(total), not leftover.strip()
 
 
 def _open_url(url: str) -> None:
@@ -670,7 +715,7 @@ __all__ = [
     '_date_str',
     '_yes_no',
     '_bytes_to_human',
-    '_duration_to_seconds',
+    '_duration_to_seconds', 'parse_spoken_duration',
     '_open_url',
     '_run_shell',
     '_find_executable',

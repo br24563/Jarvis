@@ -154,10 +154,6 @@ def register_all_commands(state: JarvisState) -> None:
         prefix=("wikipedia", "wiki"),
         category="web")
 
-    reg(name="weather", handler=cmd_weather,
-        prefix=("weather", "weather in", "weather for"),
-        category="web")
-
     reg(name="maps", handler=cmd_maps,
         prefix=("maps", "directions to", "navigate to", "show me"),
         category="web")
@@ -415,7 +411,7 @@ def register_all_commands(state: JarvisState) -> None:
     reg(name="ask", handler=cmd_ask_ai,
         prefix=("ask", "ask ai", "ai"),
         category="ai",
-        description="Ask the AI a question (requires Ollama running).")
+        description="Ask the AI a question.")
 
     reg(name="enable ai", handler=cmd_enable_ai,
         aliases=("turn on ai",),
@@ -520,8 +516,11 @@ def register_all_commands(state: JarvisState) -> None:
     # ── Weather ───────────────────────────────────────────────────────────────
     reg(name="weather", handler=cmd_weather_now,
         aliases=("current weather", "how is the weather", "what is the weather",
-                 "how is it outside", "what is it like outside"),
-        prefix=("weather in", "weather for", "weather now in"),
+                 "how is it outside", "what is it like outside",
+                 "what's the weather", "how's the weather"),
+        prefix=("weather in", "weather for", "weather now in", "weather",
+                "what's the weather in", "what is the weather in",
+                "what's the weather like in", "how's the weather in"),
         category="weather")
 
     reg(name="forecast", handler=cmd_weather_forecast,

@@ -70,53 +70,34 @@ def test_wake_model_loop_falls_back_when_engine_dies_mid_session(state):
     returns False, which would leave Jarvis unresponsive to the wake word
     with no visible sign anything broke.
     """
-    from jarvis.config import Settings
-    from jarvis.models import JarvisState
-    from jarvis.app import JarvisApp
-    import pathlib
-    import tempfile
-
-    tmp = pathlib.Path(tempfile.mkdtemp())
-    settings = Settings(cache_dir=tmp / "cache", tts_cache_dir=tmp / "tts_cache",
-                        text_mode=True)
-    app = JarvisApp(settings)
-    app.state.running = True
+    from jarvis.conversation import VoiceLoop
 
     class FakeEngine:
-        def __init__(self):
-            self._available = True
-
-        @property
-        def available(self):
-            return self._available
+        available = True
 
         def reset(self):
             pass
 
-    fake_engine = FakeEngine()
-    app.wake_engine = fake_engine
+    class FakeSTT:
+        by_sound = by_text = 0
 
-    call_count = {"n": 0}
+        def calibrate(self):
+            pass
 
-    def fake_listen_for_wake_word(engine):
-        call_count["n"] += 1
-        if call_count["n"] == 2:
-            fake_engine._available = False
-        return False
+        def listen_for_wake_word(self, engine, abort=None):
+            self.by_sound += 1
+            if self.by_sound == 2:
+                engine.available = False
+            return False
 
-    app.stt = type("FakeSTT", (), {
-        "listen_for_wake_word": staticmethod(fake_listen_for_wake_word),
-    })()
+        def listen_once(self, onset_timeout=None, abort=None):
+            self.by_text += 1
+            state.running = False
+            return None
 
-    fallback_called = {"n": 0}
-
-    def fake_fallback():
-        fallback_called["n"] += 1
-        app.state.running = False
-
-    app._run_voice_loop_transcript_matching = fake_fallback
-
-    app._run_voice_loop_wake_model()
-
-    assert call_count["n"] == 2
-    assert fallback_called["n"] == 1
+    stt = FakeSTT()
+    tts = type("FakeTTS", (), {"busy": False})()
+    VoiceLoop(state, stt, tts, FakeEngine(), handle=lambda t: None,
+              cancel_request=lambda: None, cancel_pending=lambda: None).run()
+    assert stt.by_sound == 2
+    assert stt.by_text == 1

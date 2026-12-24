@@ -2,15 +2,23 @@
 
 *Just A Rather Very Intelligent System*
 
-A cross-platform (Windows · Linux · macOS), offline-first voice assistant.
+A cross-platform (Windows · Linux · macOS) voice assistant you can talk to normally.
 Speech recognition runs entirely locally via [faster-whisper](https://github.com/SYSTRAN/faster-whisper),
 speech synthesis uses [edge-tts](https://github.com/rany2/edge-tts), and
-roughly 150 built-in commands are resolved through a deterministic
-exact → prefix → fuzzy dispatcher — with an optional local-LLM (Ollama or
-any OpenAI-compatible endpoint) fallback for anything it doesn't recognize.
+roughly 150 built-in commands act on your computer. Simple commands run
+instantly; everything else is understood by Claude, which can use those same
+commands itself. Without an AI, Jarvis still works on its built-in phrases.
 
 ## Features
 
+- **Understands ordinary speech** — "open Spotify and turn it up a bit" does
+  both. Ask questions, change your mind, refer back to what you just said.
+  See [Connecting Claude](#connecting-claude).
+- **A real conversation** — it starts talking before the answer is finished,
+  you can cut it off with "stop" or its name, and for 8 seconds after a reply
+  you can follow up without the wake word.
+- **Asks first** — anything the AI wants to do that deletes, shuts down, runs a
+  program or presses keys needs your "yes", every time.
 - **Offline speech-to-text** — faster-whisper, no audio ever leaves your machine.
 - **Low-cost wake-word detection** — [openWakeWord](https://github.com/dscripka/openWakeWord)
   (free, MIT-licensed, fully local) continuously scans audio with a cheap
@@ -24,10 +32,9 @@ any OpenAI-compatible endpoint) fallback for anything it doesn't recognize.
   math & unit conversion, weather, and more (`help` lists them all).
 - **Deterministic dispatch** — exact match → prefix match → fuzzy match
   (rapidfuzz), so common phrasing variations ("what's the time" / "tell me
-  the time") just work without an LLM in the loop.
-- **Optional AI fallback** — point it at a local Ollama model (or any
-  OpenAI-compatible `/generate` endpoint) to answer anything outside the
-  built-in command set.
+  the time") just work without an AI in the loop.
+- **Optional local AI** — a local Ollama model (or any OpenAI-compatible
+  endpoint) can answer questions instead of Claude; it can't use commands.
 - **Graceful degradation** — every OS-specific feature (window management,
   volume control, brightness, etc.) detects what's available on the current
   platform and falls back sensibly instead of crashing.
@@ -106,6 +113,7 @@ python -m jarvis --selftest       # check every subsystem and report pass/fail
 | `--no-wakeword-model` | Force text-transcript wake-word matching even if openwakeword is installed |
 | `--wakeword-model NAME` | openwakeword model name (default `hey_jarvis`)     |
 | `--wakeword-threshold FLOAT` | Wake-word confidence threshold, 0.0-1.0 (default `0.5`) |
+| `--ai auto\|claude\|local\|off` | Which AI understands what the built-in phrases don't (default `auto`) |
 | `--config PATH`   | Path to a `settings.json` to load/save                  |
 | `--list-mics`     | List microphones and exit                                |
 | `--test-mic`      | Record 3s, report levels + transcript, then exit         |
@@ -115,8 +123,53 @@ python -m jarvis --selftest       # check every subsystem and report pass/fail
 
 Say the wake word ("jarvis" by default) followed by a command, e.g.
 *"Jarvis, what's the weather in Boston"* — or run with `--no-wake` to skip
-that and just talk. Settings persist to `~/.jarvis/settings.json`; logs go
+that and just talk. Say it in one breath, or say "Jarvis" and wait for "Yes?".
+Settings persist to `~/.jarvis/settings.json`; logs go
 to `~/.jarvis/logs/`.
+
+## Connecting Claude
+
+Sign in once on the computer Jarvis runs on:
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+Then check it, which costs nothing:
+
+```bash
+python -m jarvis --selftest
+```
+
+This needs a Claude Console account, which is billed for use and is separate from
+a claude.ai subscription. Jarvis never stores the key. The default model,
+`claude-opus-5-6`, requires 30-day data retention on your account.
+
+Settings in `~/.jarvis/settings.json`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ai_provider` | `auto` | `auto` (Claude if signed in, else the local model if `ai_enabled`), `claude`, `local`, `off` |
+| `ai_claude_model` | `claude-opus-5-6` | A smaller model such as `claude-haiku-5-5` is cheaper and quicker, but less capable |
+| `ai_effort` | `low` | `medium` or `high` think longer before answering |
+| `ai_web_search` | `true` | Let it look things up online (billed per search, at most 3 per request) |
+| `follow_up_seconds` | `8.0` | How long to listen after a reply; `0` always requires the wake word |
+
+**What leaves your computer.** Never the sound of your voice: speech recognition
+is local. With Claude on, the text of each request that isn't a simple command,
+the recent conversation, and the results of commands it uses (for example your
+clipboard, if you ask about it) go to Anthropic. The text of everything Jarvis
+says goes to Microsoft, whose online voices it uses. Say "disable AI" to stop
+the first.
+
+**What it may do on its own.** It can use Jarvis's commands, but only you can
+approve deleting, emptying the trash, shutting down, restarting, sleeping,
+closing processes, running shell commands, pressing keys, pasting, clicking, or
+opening an app Jarvis doesn't know. The question always names the exact target.
+
+**Interrupting on loudspeakers.** There is no echo cancellation, so a loud
+Jarvis can drown out your "stop". Headphones, a lower volume or the
+[wake-word model](#wake-word-detection) help.
 
 ## Wake-word detection
 
@@ -158,7 +211,8 @@ You: 3pm
 Jarvis: Reminder #1 set for 03:00 PM: call mom.
 ```
 
-The follow-up window is a single turn: if you say something unrelated
+No wake word is needed for the answer; after 15 seconds of silence the question
+is dropped. The follow-up window is a single turn: if you say something unrelated
 instead of answering, the original command is dropped rather than treating
 your new message as both an answer and a new command — the same
 fail-closed philosophy as the dangerous-command confirmation flow (see
@@ -170,7 +224,7 @@ Edit `HF_TOKEN` near the top of `jarvis/deps.py` to add a (free) Hugging
 Face token — this removes the "unauthenticated requests" warning and raises
 Whisper's model-download rate limit. Everything else is configurable via
 CLI flags or `~/.jarvis/settings.json` (see `jarvis/config.py` for every
-available field, including AI-fallback settings).
+available field).
 
 ## Project layout
 
@@ -183,8 +237,11 @@ jarvis/
 ├── models.py       # Command / JarvisState — core data types
 ├── tts.py          # edge-tts synthesis + pygame playback, with caching
 ├── stt.py           # sounddevice capture + faster-whisper transcription
+├── conversation.py    # whose turn it is: wake word, follow-ups, interruptions
+├── brain.py            # Claude, with Jarvis's commands as its tool
+├── speech.py            # speaks an answer while it is still being written
 ├── wakeword.py       # optional openWakeWord audio-level wake-word detection
-├── dispatcher.py    # exact → prefix → fuzzy command resolution
+├── dispatcher.py    # instant command, AI, or matching; asks before risky actions
 ├── utils.py          # OS-level helpers (volume, power, windows, clipboard, ...)
 ├── commands.py        # ~150 command implementations
 ├── registry.py         # wires trigger phrases to command implementations

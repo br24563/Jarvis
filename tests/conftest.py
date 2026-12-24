@@ -16,6 +16,25 @@ from jarvis.registry import register_all_commands
 from jarvis.dispatcher import Dispatcher
 
 
+@pytest.fixture(autouse=True)
+def _isolated_user_files(tmp_path_factory, monkeypatch):
+    """
+    Keep tests away from the real ~/.jarvis. Without this, running the suite
+    left 100 "task N" reminders in the developer's own reminders file, for
+    Jarvis to read out later (and the test that did it failed on a second run).
+    """
+    import jarvis.commands as commands
+
+    home = tmp_path_factory.mktemp("jarvis_home")
+    for name in ("_REMINDERS_FILE", "_NOTES_FILE"):
+        monkeypatch.setattr(commands, name, home / getattr(commands, name).name)
+    # No test may use real credentials or reach the real AI service.
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
+                "ANTHROPIC_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(home / "anthropic"))
+
+
 @pytest.fixture()
 def settings(tmp_path: pathlib.Path) -> Settings:
     return Settings(

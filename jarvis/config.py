@@ -1,11 +1,17 @@
 """Settings: the single source of truth for all runtime configuration."""
 from __future__ import annotations
 
+from typing import ClassVar
+
 from .deps import dataclass, field, pathlib, json, log
 
 
 @dataclass
 class Settings:
+    # Chosen per run on the command line (or forced when there is no mic).
+    # Never saved: one `--text` run used to turn voice mode off for good.
+    TRANSIENT: ClassVar[tuple[str, ...]] = ("text_mode", "always_listen")
+
     # ── Identity ──────────────────────────────────────────────────────────────
     assistant_name: str = "Jarvis"
     wake_words: tuple[str, ...] = ("jarvis", "hey jarvis", "ok jarvis")
@@ -66,7 +72,22 @@ class Settings:
     # ── Networking ────────────────────────────────────────────────────────────
     http_timeout: int = 10                    # seconds
 
-    # ── AI integration (optional) ─────────────────────────────────────────────
+    # ── AI ────────────────────────────────────────────────────────────────────
+    # auto   = Claude if this computer is signed in to it, otherwise the local
+    #          model below if ai_enabled, otherwise none
+    # claude | local | off = exactly that
+    # The key itself is never a setting: it comes from ANTHROPIC_API_KEY or
+    # `ant auth login`.
+    ai_provider: str = "auto"
+    ai_claude_model: str = "claude-opus-5-6"  # any Claude 5 model; smaller = cheaper, faster
+    ai_effort: str = "low"                    # low = quickest replies; medium | high think longer
+    ai_web_search: bool = True                # let Claude look things up online
+
+    # Seconds Jarvis keeps listening after a reply, no wake word needed (0 = off)
+    follow_up_seconds: float = 8.0
+
+    # Local model (Ollama or any OpenAI-compatible server): answers only,
+    # cannot use commands
     ai_enabled: bool = False
     ai_base_url: str = "http://localhost:11434/api/generate"   # Ollama default
     ai_model: str = "llama3"
@@ -85,7 +106,7 @@ class Settings:
         data = {
             k: str(v) if isinstance(v, pathlib.Path) else v
             for k, v in self.__dict__.items()
-            if not k.startswith("_")
+            if not k.startswith("_") and k not in self.TRANSIENT
         }
         new_content = json.dumps(data, indent=2)
         # Skip write if nothing changed (avoids disk I/O on clean exits)
@@ -107,7 +128,8 @@ class Settings:
                     raw[key] = pathlib.Path(raw[key])
             if "wake_words" in raw and isinstance(raw["wake_words"], list):
                 raw["wake_words"] = tuple(raw["wake_words"])
-            return cls(**{k: v for k, v in raw.items() if k in cls.__dataclass_fields__})
+            return cls(**{k: v for k, v in raw.items()
+                          if k in cls.__dataclass_fields__ and k not in cls.TRANSIENT})
         except Exception as exc:
             log.warning("Could not load settings (%s); using defaults.", exc)
             return cls()

@@ -1,5 +1,9 @@
 """Text-to-speech: async edge-tts synthesis with pygame playback and a
 two-tier (memory + disk) cache so repeated phrases are instant.
+
+speak() says one phrase and waits. Replies that are still being written go
+through speech.SpeechStream, which uses prepare() and play() below. Either can
+be cut off with interrupt().
 """
 from __future__ import annotations
 
@@ -26,13 +30,28 @@ class TTSEngine:
     """Async edge-tts → pygame playback with optional file cache."""
 
     def __init__(self, state: JarvisState) -> None:
+        self._setup(state)
+        try:
+            pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=512)
+        except pygame.error as exc:
+            # Still useful without a voice: replies are printed too
+            state.muted = True
+            log.warning("No usable sound output (%s).", exc)
+            print("🔇  No sound output found, so replies will only be printed.")
+            return
+        state.pygame_init = True
+        log.debug("TTS engine ready (voice=%s)", self.cfg.tts_voice)
+
+    def _setup(self, state: JarvisState) -> None:
         self.state = state
         self.cfg = state.settings
-        pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=512)
-        state.pygame_init = True
+        self._count_lock = threading.Lock()
+        # Phrases and replies being said or waiting -> outlives an interrupt?
+        self._holders: dict[object, bool] = {}
+        self._saying = ""
+        self.epoch = 0             # goes up by one with every interrupt()
         # In-memory cache: text → path (avoids disk hash on every speak())
         self._mem_cache: dict[str, pathlib.Path] = {}
-        log.debug("TTS engine ready (voice=%s)", self.cfg.tts_voice)
 
     # ── Internal helpers ───────────────────────────────────────────────────────
     def _cache_path(self, text: str) -> pathlib.Path:
@@ -68,60 +87,110 @@ class TTSEngine:
         )
         await communicate.save(str(out_path))
 
-    def _play_file(self, path: pathlib.Path) -> None:
+    def _start_playback(self, path: pathlib.Path) -> None:
+        pygame.mixer.music.load(str(path))
+        pygame.mixer.music.set_volume(self.state.volume)
+        pygame.mixer.music.play()
+
+    def _playing(self) -> bool:
+        return pygame.mixer.music.get_busy()
+
+    def _stop_playback(self) -> None:
+        pygame.mixer.music.stop()
+        pygame.mixer.music.unload()   # Windows can't delete a loaded file
+
+    # ── Who has the floor ──────────────────────────────────────────────────────
+    @property
+    def busy(self) -> bool:
+        """Jarvis is speaking, or about to say something it already has."""
+        return bool(self._holders)
+
+    @property
+    def now_saying(self) -> str:
+        return self._saying
+
+    def hold(self, who: object, *, survives: bool = False) -> None:
+        with self._count_lock:
+            self._holders[who] = survives
+
+    def release(self, who: object) -> None:
+        with self._count_lock:
+            self._holders.pop(who, None)
+
+    def interrupt(self) -> None:
+        """
+        Stop the current phrase and every reply started before now. A timer or
+        reminder still waiting its turn is not lost: it is said afterwards.
+        """
+        with self._count_lock:
+            self.epoch += 1
+            self._holders = {w: True for w, survives in self._holders.items() if survives}
+
+    # ── Building blocks (also used by SpeechStream) ────────────────────────────
+    def prepare(self, text: str, *, cache: bool) -> pathlib.Path:
+        """Return an audio file for `text`, making it if necessary."""
+        known = self._mem_cache.get(text) or self._cache_path(text)
+        if known.exists():
+            known.touch(exist_ok=True)  # bump mtime for LRU eviction
+            self._mem_cache[text] = known
+            return known
+        out = known if cache else self.state.mk_temp(".mp3")
+        # Written elsewhere first: a half-written file must never look cached
+        partial = self.state.mk_temp(".part.mp3")
         try:
-            pygame.mixer.music.load(str(path))
-            pygame.mixer.music.set_volume(self.state.volume)
-            pygame.mixer.music.play()
-            while pygame.mixer.music.get_busy():
-                time.sleep(0.05)
+            asyncio.run(self._synthesize(text, partial))
+            partial.replace(out)
+        finally:
+            self.state.drop_temp(partial)
+        if cache:
+            self._mem_cache[text] = out
+            self._prune_disk_cache()
+        return out
+
+    def play(self, text: str, path: pathlib.Path, epoch: int) -> None:
+        """Play a prepared file. The caller holds state.tts_lock."""
+        if epoch != self.epoch or self.state.muted:
+            return
+        self._saying = text
+        try:
+            self._start_playback(path)
+            while self._playing() and epoch == self.epoch:
+                time.sleep(0.02)
         except Exception as exc:
             log.error("Pygame playback error: %s", exc)
+        finally:
+            self._saying = ""
+            try:
+                self._stop_playback()
+            except Exception as exc:
+                log.debug("Stopping playback failed: %s", exc)
+
+    def discard(self, path: pathlib.Path) -> None:
+        """Delete a file from prepare(), unless it is a cached one."""
+        if path.parent != self.cfg.tts_cache_dir:
+            self.state.drop_temp(path)
 
     # ── Public API ─────────────────────────────────────────────────────────────
     def speak(self, text: str, *, cache: bool = True) -> None:
         """Synthesise and play text; thread-safe, blocking until done."""
-        if self.state.muted or not text.strip():
-            return
-
         text = text.strip()
-        cached = self._cache_path(text)
-
-        with self.state.tts_lock:
-            # Memory cache check first (no disk I/O)
-            if cache and text in self._mem_cache:
-                p = self._mem_cache[text]
-                if p.exists():
-                    log.debug("TTS memory cache hit.")
-                    p.touch(exist_ok=True)  # bump mtime for LRU eviction
-                    self._play_file(p)
+        if self.state.muted or not text:
+            return
+        me = object()
+        self.hold(me, survives=True)
+        try:
+            with self.state.tts_lock:
+                self.hold(me)
+                epoch = self.epoch
+                try:
+                    path = self.prepare(text, cache=cache)
+                except Exception as exc:
+                    log.error("TTS synthesis failed: %s", exc)
                     return
-                else:
-                    del self._mem_cache[text]
-
-            # Disk cache check
-            if cache and cached.exists():
-                log.debug("TTS disk cache hit: %s", cached.name)
-                cached.touch(exist_ok=True)  # bump mtime for LRU eviction
-                self._mem_cache[text] = cached
-                self._play_file(cached)
-                return
-
-            out = cached if cache else self.state.mk_temp(".mp3")
-            try:
-                asyncio.run(self._synthesize(text, out))
-                if cache:
-                    self._mem_cache[text] = out
-                    self._prune_disk_cache()
-                self._play_file(out)
-            except Exception as exc:
-                log.error("TTS synthesis failed: %s", exc)
-            finally:
-                if not cache and out.exists():
-                    try:
-                        out.unlink()
-                    except Exception:
-                        pass
+                self.play(text, path, epoch)
+                self.discard(path)
+        finally:
+            self.release(me)
 
     def speak_async(self, text: str) -> threading.Thread:
         """Fire-and-forget speak in a daemon thread."""

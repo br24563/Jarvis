@@ -1118,20 +1118,29 @@ def cmd_show_settings(state: JarvisState, args: list[str]) -> str:
     return "\n".join(lines)
 
 
+def active_ai(settings: Settings, claude_available: bool) -> str | None:
+    """Which AI answers right now: "claude", "local" or None."""
+    provider = settings.ai_provider
+    if provider in ("auto", "claude") and claude_available:
+        return "claude"
+    if provider == "local" or (provider == "auto" and settings.ai_enabled):
+        return "local"
+    return None
+
+
 def cmd_toggle_ai(state: JarvisState, args: list[str]) -> str:
-    state.settings.ai_enabled = not state.settings.ai_enabled
-    status = "enabled" if state.settings.ai_enabled else "disabled"
-    return f"AI integration {status}."
+    if state.settings.ai_provider == "off":
+        return cmd_enable_ai(state, args)
+    return cmd_disable_ai(state, args)
 
 
 # ── §11.15  AI integration (Ollama / OpenAI-compatible) ──────────────────────
 
 def cmd_ask_ai(state: JarvisState, args: list[str]) -> str:
-    if not state.settings.ai_enabled:
+    if state.settings.ai_provider != "local" and not state.settings.ai_enabled:
         return (
-            "AI integration is disabled. "
-            'Say "enable ai" to turn it on, then make sure your AI endpoint '
-            "(Ollama, or another OpenAI-compatible server) is running."
+            'AI is disabled. Say "enable AI" to turn it on. You need to be '
+            "signed in to Claude, or to have a local AI server running."
         )
     if not args:
         return "What would you like to ask the AI?"
@@ -1198,12 +1207,15 @@ def _extract_ai_reply(data: dict) -> str:
 
 def cmd_enable_ai(state: JarvisState, args: list[str]) -> str:
     state.settings.ai_enabled = True
-    return f"AI enabled (model: {state.settings.ai_model})."
+    if state.settings.ai_provider == "off":
+        state.settings.ai_provider = "auto"
+    return "AI enabled."
 
 
 def cmd_disable_ai(state: JarvisState, args: list[str]) -> str:
     state.settings.ai_enabled = False
-    return "AI disabled."
+    state.settings.ai_provider = "off"
+    return "AI disabled. Nothing you say will be sent to an AI."
 
 
 def cmd_ai_model(state: JarvisState, args: list[str]) -> str:
@@ -1273,7 +1285,7 @@ def cmd_ping(state: JarvisState, args: list[str]) -> str:
 
 def cmd_status(state: JarvisState, args: list[str]) -> str:
     muted_str = " [MUTED]" if state.muted else ""
-    ai_str = " [AI ON]" if state.settings.ai_enabled else ""
+    ai_str = " [AI OFF]" if state.settings.ai_provider == "off" else ""
     return (
         f"{state.settings.assistant_name} is running{muted_str}{ai_str}. "
         f"Volume: {state.volume * 100:.0f}%. "
@@ -1537,6 +1549,14 @@ def _parse_reminder_time(text: str) -> datetime.datetime | None:
     now = datetime.datetime.now()
     text = text.lower().strip()
 
+    # An exact date and time (how the AI expresses "Friday at two")
+    m = re.search(r'\b(\d{4}-\d{2}-\d{2})[ t](\d{2}:\d{2})\b', text)
+    if m:
+        try:
+            return datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}")
+        except ValueError:
+            return None
+
     # Fix common Whisper mis-transcriptions: "225 pm" → "2:25 pm"
     text = re.sub(r'\b(\d)(\d{2})\s*(am|pm)\b', r'\1:\2 \3', text)
     # "225pm" → "2:25pm"
@@ -1555,6 +1575,10 @@ def _parse_reminder_time(text: str) -> datetime.datetime | None:
         text2 = re.sub(r'tomorrow\s*(at\s*)?', '', text).strip()
         t = _parse_reminder_time(text2)
         if t:
+            # A clock time already past today has been moved to tomorrow
+            # below; adding a day to that would land a day late.
+            if t.date() > now.date():
+                return t
             return t + datetime.timedelta(days=1)
 
     # Time patterns: "3:25 pm", "3:25pm", "15:25", "3pm", "3 pm"

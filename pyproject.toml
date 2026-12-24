@@ -36,6 +36,7 @@ dependencies = [
     "pyautogui>=0.9.54",
     "pyperclip>=1.8",
     "rapidfuzz>=3.6",
+    "anthropic>=2.25",
 ]
 
 [project.optional-dependencies]
