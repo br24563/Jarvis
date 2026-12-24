@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased] — Understanding and conversation
+
+- **Claude understands what the built-in phrases don't**, and can use Jarvis's
+  commands itself. Needs a sign-in; without one, everything works as before.
+  Risky actions it chooses always need a spoken "yes".
+- **Conversation**: replies start before they are finished, "stop" or the wake
+  word cuts Jarvis off, and follow-ups need no wake word for 8 seconds.
+- "Jarvis, <command>" now works in one breath with the wake-word model too.
+- Timers understand "ten minutes" and "an hour and a half". "What's the weather
+  in Boston", the README's own example, now works without AI.
+- Reminders accept an exact date, and "tomorrow at 9am" no longer lands a day
+  late when said after 9am.
+- Background noise is measured at startup, not while the first command is being
+  spoken. Ctrl-C now quits during silence.
+- `--text` and `--no-wake` apply to one run. A single `--text` run used to turn
+  voice mode off for good.
+- An unanswered "are you sure?" expires after 15 seconds.
+- "Disable AI" now turns every AI off, including Claude.
+- Tests no longer write to the real `~/.jarvis` or need the network.
+
 ## [Unreleased] — Follow-up clarification flow + self-test diagnostic
 
 - **New `ClarificationNeeded` mechanism** (`jarvis/models.py`): a command

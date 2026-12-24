@@ -27,7 +27,13 @@ REMEMBER_FOR = 60 * 60         # seconds that text notes are carried forward
 REMEMBER_LINES = 12
 RESULT_LIMIT = 4000            # characters of command output Claude sees
 
+# If a safety check declines a harmless request, these can have another model
+# pick it up within the same call.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+FALLBACK_MODELS = frozenset({
+    "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6",
+    "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1",
+})
 
 # Only where the command's name and trigger phrases don't already make the
 # expected arguments obvious.
@@ -113,7 +119,7 @@ class Brain:
     ) -> None:
         self.state = state
         self._run_command = run_command
-        self._client = client
+        self.client = client
         if commands is None:
             from .dispatcher import _NOT_FOR_AI
             commands = {n: c for n, c in state.commands.items() if n not in _NOT_FOR_AI}
@@ -131,7 +137,7 @@ class Brain:
 
     @property
     def available(self) -> bool:
-        return self._client is not None
+        return self.client is not None
 
     # ── What the rest of Jarvis calls ─────────────────────────────────────────
     def note(self, query: str, response: str) -> None:
@@ -239,7 +245,10 @@ class Brain:
         """One streamed request. None if cancelled or out of time."""
         cfg = self.state.settings
         need_gap = bool(turn["said"])
-        with self._client.beta.messages.stream(
+        fallback: dict[str, Any] = {}
+        if cfg.ai_claude_model in FALLBACK_MODELS:
+            fallback = {"betas": [FALLBACK_BETA], "fallbacks": "default"}
+        with self.client.beta.messages.stream(
             model=cfg.ai_claude_model,
             max_tokens=16000,
             output_config={"effort": cfg.ai_effort},
@@ -249,10 +258,7 @@ class Brain:
             cache_control={"type": "ephemeral"},
             tools=self._tools(),
             messages=messages,
-            # If a safety check declines a harmless request, another model
-            # picks it up in the same call
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
+            **fallback,
         ) as stream:
             for event in stream:
                 if not self._live(me) or time.monotonic() > deadline:
@@ -291,6 +297,9 @@ class Brain:
                 result = self._run_one(block, turn)
             if result.needs_confirmation:
                 question = result.text
+                if not self._live(me):
+                    # Called off in the very moment it was staged
+                    self.state.pending_confirmation = None
             results.append({
                 "type": "tool_result", "tool_use_id": block.id,
                 "content": result.text[:RESULT_LIMIT], "is_error": not result.ok,

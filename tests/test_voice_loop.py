@@ -71,6 +71,9 @@ class FakeSTT:
     def calibrate(self):
         self.calls.append(("calibrate", {}))
 
+    def settle(self):
+        self.calls.append(("settle", {}))
+
     def listen_once(self, onset_timeout=None, abort=None):
         return self._next("listen", window=onset_timeout)
 
@@ -136,6 +139,8 @@ def test_follow_up_needs_no_wake_word(loop):
     r = loop([("listen", "Jarvis, what's the weather"), ("listen", "and tomorrow")])
     assert r["asked"] == ["what's the weather", "and tomorrow"]
     assert r["windows"] == [None, 8.0]
+    assert [m for m, _ in r["stt"].calls][1:4] == ["listen", "settle", "listen"], \
+        "Jarvis's own last words must not be heard as the follow-up"
 
 
 def test_silence_goes_back_to_the_wake_word(loop):
@@ -362,6 +367,7 @@ def test_hears_the_wake_word_by_sound(stt):
         def process_chunk(self, chunk):
             return 0.9 if s._stream.reads == 5 else 0.0
     assert s.listen_for_interrupt(busy_for(s, 100), lambda: "Sunny.", Model()) == "wake"
+    Model.process_chunk = lambda self, chunk: 0.9
     assert s.listen_for_interrupt(busy_for(s, 100), lambda: "I'm Jarvis.", Model()) is None
 
 

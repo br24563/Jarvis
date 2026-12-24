@@ -1139,9 +1139,8 @@ def cmd_toggle_ai(state: JarvisState, args: list[str]) -> str:
 def cmd_ask_ai(state: JarvisState, args: list[str]) -> str:
     if state.settings.ai_provider != "local" and not state.settings.ai_enabled:
         return (
-            "AI integration is disabled. "
-            'Say "enable ai" to turn it on, then make sure your AI endpoint '
-            "(Ollama, or another OpenAI-compatible server) is running."
+            'AI is disabled. Say "enable AI" to turn it on. You need to be '
+            "signed in to Claude, or to have a local AI server running."
         )
     if not args:
         return "What would you like to ask the AI?"

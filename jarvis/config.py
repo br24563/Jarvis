@@ -79,7 +79,7 @@ class Settings:
     # The key itself is never a setting: it comes from ANTHROPIC_API_KEY or
     # `ant auth login`.
     ai_provider: str = "auto"
-    ai_claude_model: str = "claude-opus-5-6"
+    ai_claude_model: str = "claude-opus-5-6"  # any Claude 5 model; smaller = cheaper, faster
     ai_effort: str = "low"                    # low = quickest replies; medium | high think longer
     ai_web_search: bool = True                # let Claude look things up online
 

@@ -408,3 +408,26 @@ def test_no_sdk_means_no_brain(state, dispatcher, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
     monkeypatch.setattr(mod, "anthropic", None)
     assert create_brain(state, dispatcher) is None
+
+
+def test_cancel_while_a_question_is_being_staged(brain, claude, commands, state):
+    """A "yes" to something else later must not confirm it."""
+    commands.results["delete"] = AiCommandResult("Sure?", needs_confirmation=True)
+
+    def hook():
+        brain.cancel()
+        state.pending_confirmation = (state.commands["delete"], ["a.txt"])
+    commands.hook = hook
+    claude.script = [reply(run("delete", "a.txt"), stop="tool_use")]
+    assert "Sure?" not in brain.ask("bin a.txt")
+    assert state.pending_confirmation is None
+
+
+@pytest.mark.parametrize("model,has_fallback", [
+    ("claude-opus-5-6", True), ("claude-sonnet-5-6", True), ("claude-haiku-5-5", False),
+])
+def test_fallback_only_where_supported(brain, claude, state, model, has_fallback):
+    state.settings.ai_claude_model = model
+    claude.script = [reply(text("Hi."))]
+    brain.ask("hello")
+    assert ("fallbacks" in claude.requests[0]) is has_fallback

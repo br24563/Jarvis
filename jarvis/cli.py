@@ -49,6 +49,9 @@ def _parse_args() -> argparse.Namespace:
                    help="openwakeword model name (default: hey_jarvis)")
     p.add_argument("--wakeword-threshold", default=None, type=float, metavar="FLOAT",
                    help="Wake-word detection confidence threshold, 0.0-1.0 (default 0.5)")
+    p.add_argument("--ai", default=None, choices=["auto", "claude", "local", "off"],
+                   help="Which AI understands what the built-in phrases don't "
+                        "(default auto: Claude if signed in, else the local model if enabled)")
     p.add_argument("--config", default=None, metavar="PATH",
                    help="Path to settings.json to load/save")
     p.add_argument("--list-mics", action="store_true",
@@ -215,13 +218,13 @@ def _print_selftest_report(results: list[tuple[str, str, str]]) -> None:
         print("All critical checks passed. Jarvis should be ready to run.\n")
 
 
-def _selftest() -> int:
+def _selftest(config_path: pathlib.Path | None = None) -> int:
     """
     Run a quick diagnostic pass over every subsystem and report pass/fail
     with the specific reason for each.
 
     Checks that are optional by design — microphone, the openwakeword
-    model, the AI endpoint — never affect the exit code even on failure:
+    model, either AI — never affect the exit code even on failure:
     Jarvis is fully functional without any of them (text mode, transcript
     wake-word matching, and AI disabled, respectively). Returns 0 if every
     CRITICAL check passes, 1 otherwise — safe to use in a script or CI.
@@ -231,7 +234,7 @@ def _selftest() -> int:
 
     # 1. Settings
     try:
-        settings = Settings()
+        settings = Settings.load(config_path)
         results.append(("PASS", "Settings", f"assistant_name={settings.assistant_name!r}"))
     except Exception as exc:
         results.append(("FAIL", "Settings", str(exc)))
@@ -326,18 +329,41 @@ def _selftest() -> int:
     except Exception as exc:
         results.append(("SKIP", "Wake-word model", str(exc)))
 
-    # 8. AI endpoint (informational — only checked if enabled)
-    if settings.ai_enabled:
+    # 8. Claude (informational). Looking up the model checks the sign-in, the
+    # connection and the model name, and costs nothing.
+    try:
+        from .brain import _explain, create_brain
+        from .dispatcher import Dispatcher
+        brain = None
+        if settings.ai_provider in ("auto", "claude"):
+            brain = create_brain(state, Dispatcher(state))
+        if settings.ai_provider not in ("auto", "claude"):
+            results.append(("SKIP", "Claude", f"ai_provider is '{settings.ai_provider}'"))
+        elif brain is None:
+            results.append(("SKIP", "Claude", "not signed in — only the built-in phrases "
+                            "will work (see 'Connecting Claude' in the README)"))
+        else:
+            try:
+                brain.client.models.retrieve(settings.ai_claude_model)
+                results.append(("PASS", "Claude", f"signed in, {settings.ai_claude_model} available"))
+            except Exception as exc:
+                results.append(("FAIL", "Claude", f"{_explain(exc)} ({type(exc).__name__}; "
+                                "non-critical: built-in phrases still work)"))
+    except Exception as exc:
+        results.append(("SKIP", "Claude", f"could not check: {exc}"))
+
+    # 9. Local AI endpoint (informational — only checked if enabled)
+    if settings.ai_provider == "local" or settings.ai_enabled:
         try:
             base = settings.ai_base_url.split("/api/", 1)[0]
             requests.get(base, timeout=3)
-            results.append(("PASS", "AI endpoint", f"reachable at {base}"))
+            results.append(("PASS", "Local AI", f"reachable at {base}"))
         except Exception as exc:
-            results.append(("FAIL", "AI endpoint",
-                            f"{exc} — AI fallback won't work until this is reachable "
+            results.append(("FAIL", "Local AI",
+                            f"{exc} — the local model won't answer until this is reachable "
                             "(non-critical: AI is optional)"))
     else:
-        results.append(("SKIP", "AI endpoint", "ai_enabled=False (not configured)"))
+        results.append(("SKIP", "Local AI", "not enabled"))
 
     _print_selftest_report(results)
     return 1 if critical_failed else 0
@@ -359,7 +385,7 @@ def main() -> None:
         sys.exit(0)
 
     if args.selftest:
-        sys.exit(_selftest())
+        sys.exit(_selftest(pathlib.Path(args.config) if args.config else None))
 
     # Load settings (from file if it exists, then overlay CLI flags)
     cfg_path = pathlib.Path(args.config) if args.config else None
@@ -373,6 +399,8 @@ def main() -> None:
         settings.whisper_model_size = args.model
     if args.device:
         settings.whisper_device = args.device
+    if args.ai:
+        settings.ai_provider = args.ai
     if args.voice:
         settings.tts_voice = args.voice
     if args.mic is not None:

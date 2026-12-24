@@ -101,6 +101,7 @@ class VoiceLoop:
             print("🤫  Stopped.")
 
     def _reply_finished(self) -> None:
+        self.stt.settle()
         if self._waiting_for_answer():
             self._window = ANSWER_WINDOW
         elif self.state.conversation_over or self.state.settings.follow_up_seconds <= 0:

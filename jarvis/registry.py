@@ -411,7 +411,7 @@ def register_all_commands(state: JarvisState) -> None:
     reg(name="ask", handler=cmd_ask_ai,
         prefix=("ask", "ask ai", "ai"),
         category="ai",
-        description="Ask the AI a question (requires Ollama running).")
+        description="Ask the AI a question.")
 
     reg(name="enable ai", handler=cmd_enable_ai,
         aliases=("turn on ai",),

@@ -316,6 +316,15 @@ class STTEngine:
                 time.sleep(0.05)
         return False
 
+    def settle(self) -> None:
+        """Let the last of Jarvis's own voice die away, unheard."""
+        if self._open_stream():
+            try:
+                self._stream.read(int(self.WHISPER_RATE * 0.25))
+            except Exception as exc:
+                self.close_stream()
+                raise AudioDeviceError(str(exc)) from exc
+
     def listen_for_interrupt(
         self,
         is_busy: Callable[[], bool],
