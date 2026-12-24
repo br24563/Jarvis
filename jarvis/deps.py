@@ -153,7 +153,20 @@ import speech_recognition as sr  # noqa: E402
 from faster_whisper import WhisperModel  # noqa: E402
 import edge_tts  # noqa: E402
 import pygame  # noqa: E402
-import sounddevice as sd  # noqa: E402
+try:
+    import sounddevice as sd  # noqa: E402
+    _SOUND_INPUT_ERROR = None
+except Exception as _exc:
+    # Installed, but there is no usable sound system (no PortAudio library, no
+    # sound server). Text mode needs neither, so fail on use, not on import:
+    # every caller already handles a microphone that doesn't work.
+    _SOUND_INPUT_ERROR = str(_exc)
+
+    class _NoSoundInput:
+        def __getattr__(self, name: str) -> Any:
+            raise RuntimeError(f"no usable sound input: {_SOUND_INPUT_ERROR}")
+
+    sd = _NoSoundInput()  # type: ignore[assignment]
 import soundfile as sf  # noqa: E402
 import numpy as np  # noqa: E402
 import requests  # noqa: E402
@@ -237,6 +250,9 @@ logging.basicConfig(
     ],
 )
 log = logging.getLogger("jarvis.core")
+
+if _SOUND_INPUT_ERROR:
+    log.warning("No usable sound input (%s); only text mode will work.", _SOUND_INPUT_ERROR)
 
 # Suppress noisy third-party loggers at startup
 for _noisy in ("faster_whisper", "urllib3", "httpx", "pygame", "httpcore", "asyncio"):

@@ -17,6 +17,8 @@
 - `--text` and `--no-wake` apply to one run. A single `--text` run used to turn
   voice mode off for good.
 - An unanswered "are you sure?" expires after 15 seconds.
+- Text mode works on a computer with no sound system instead of crashing at
+  startup.
 - "Disable AI" now turns every AI off, including Claude.
 - Tests no longer write to the real `~/.jarvis` or need the network.
 

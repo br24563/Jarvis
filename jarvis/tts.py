@@ -30,9 +30,16 @@ class TTSEngine:
     """Async edge-tts → pygame playback with optional file cache."""
 
     def __init__(self, state: JarvisState) -> None:
-        pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=512)
-        state.pygame_init = True
         self._setup(state)
+        try:
+            pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=512)
+        except pygame.error as exc:
+            # Still useful without a voice: replies are printed too
+            state.muted = True
+            log.warning("No usable sound output (%s).", exc)
+            print("🔇  No sound output found, so replies will only be printed.")
+            return
+        state.pygame_init = True
         log.debug("TTS engine ready (voice=%s)", self.cfg.tts_voice)
 
     def _setup(self, state: JarvisState) -> None:
