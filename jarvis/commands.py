@@ -1118,16 +1118,26 @@ def cmd_show_settings(state: JarvisState, args: list[str]) -> str:
     return "\n".join(lines)
 
 
+def active_ai(settings: Settings, claude_available: bool) -> str | None:
+    """Which AI answers right now: "claude", "local" or None."""
+    provider = settings.ai_provider
+    if provider in ("auto", "claude") and claude_available:
+        return "claude"
+    if provider == "local" or (provider == "auto" and settings.ai_enabled):
+        return "local"
+    return None
+
+
 def cmd_toggle_ai(state: JarvisState, args: list[str]) -> str:
-    state.settings.ai_enabled = not state.settings.ai_enabled
-    status = "enabled" if state.settings.ai_enabled else "disabled"
-    return f"AI integration {status}."
+    if state.settings.ai_provider == "off":
+        return cmd_enable_ai(state, args)
+    return cmd_disable_ai(state, args)
 
 
 # ── §11.15  AI integration (Ollama / OpenAI-compatible) ──────────────────────
 
 def cmd_ask_ai(state: JarvisState, args: list[str]) -> str:
-    if not state.settings.ai_enabled:
+    if state.settings.ai_provider != "local" and not state.settings.ai_enabled:
         return (
             "AI integration is disabled. "
             'Say "enable ai" to turn it on, then make sure your AI endpoint '
@@ -1198,12 +1208,15 @@ def _extract_ai_reply(data: dict) -> str:
 
 def cmd_enable_ai(state: JarvisState, args: list[str]) -> str:
     state.settings.ai_enabled = True
-    return f"AI enabled (model: {state.settings.ai_model})."
+    if state.settings.ai_provider == "off":
+        state.settings.ai_provider = "auto"
+    return "AI enabled."
 
 
 def cmd_disable_ai(state: JarvisState, args: list[str]) -> str:
     state.settings.ai_enabled = False
-    return "AI disabled."
+    state.settings.ai_provider = "off"
+    return "AI disabled. Nothing you say will be sent to an AI."
 
 
 def cmd_ai_model(state: JarvisState, args: list[str]) -> str:
@@ -1273,7 +1286,7 @@ def cmd_ping(state: JarvisState, args: list[str]) -> str:
 
 def cmd_status(state: JarvisState, args: list[str]) -> str:
     muted_str = " [MUTED]" if state.muted else ""
-    ai_str = " [AI ON]" if state.settings.ai_enabled else ""
+    ai_str = " [AI OFF]" if state.settings.ai_provider == "off" else ""
     return (
         f"{state.settings.assistant_name} is running{muted_str}{ai_str}. "
         f"Volume: {state.volume * 100:.0f}%. "

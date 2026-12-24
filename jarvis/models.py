@@ -31,6 +31,21 @@ class ClarificationNeeded(Exception):
         super().__init__(question)
 
 
+class BrainUnavailable(Exception):
+    """
+    The AI could not answer and has not done anything yet, so it is safe to
+    try the request another way. str(exc) is a sentence fit to be spoken.
+    """
+
+
+@dataclass
+class AiCommandResult:
+    """What happened when the AI asked for a command to be run."""
+    text: str
+    ok: bool = True
+    needs_confirmation: bool = False   # nothing ran; `text` is the question to ask
+
+
 @dataclass
 class Command:
     """Registered command descriptor."""
@@ -82,6 +97,10 @@ class JarvisState:
     # (resume_callable, question_that_was_asked). See ClarificationNeeded
     # above and Dispatcher.dispatch().
     pending_clarification: tuple["ClarificationResume", str] | None = None
+    # Set when the user cuts in; whoever is producing an answer should stop.
+    interrupt: threading.Event = field(default_factory=threading.Event)
+    # The last request ended the conversation: go back to the wake word.
+    conversation_over: bool = False
     # Guard the read-modify-write cycles on `timers` / the reminder cache —
     # both are touched by the main thread (command handlers) AND the
     # background monitor threads in timers.py concurrently. Without these,
