@@ -6,7 +6,11 @@ from __future__ import annotations
 from .deps import time, threading, signal, pygame, IS_WINDOWS, Any, log
 from .config import Settings
 from .models import JarvisState
+from .commands import active_ai
 from .tts import TTSEngine
+from .speech import SpeechStream
+from .brain import create_brain
+from .conversation import VoiceLoop
 from .stt import STTEngine
 from .wakeword import WakeWordEngine
 from .dispatcher import Dispatcher
@@ -59,6 +63,16 @@ class JarvisApp:
         register_all_commands(self.state)
         self.dispatcher.rebuild_indexes()
 
+        self.brain = self.dispatcher.brain = create_brain(self.state, self.dispatcher)
+        ai = active_ai(settings, self.brain is not None)
+        if ai == "claude":
+            print(f"🧠  Claude is on ({settings.ai_claude_model}).")
+        elif ai == "local":
+            print(f"🧠  Local AI is on ({settings.ai_model}).")
+        else:
+            print("🧠  No AI connected: only the built-in phrases will work "
+                  "(see \"Connecting Claude\" in the README).")
+
         # Pre-warm TTS cache for common phrases (runs in background)
         _prewarm_phrases = [
             "Yes?",
@@ -67,21 +81,14 @@ class JarvisApp:
             "Sorry, an error occurred.",
         ]
         def _prewarm():
-            import asyncio as _asyncio
             for phrase in _prewarm_phrases:
                 try:
-                    out = self.tts._cache_path(phrase)
                     # Hold the same lock TTSEngine.speak() uses — without
                     # it, this background thread and a concurrent speak()
                     # call (very likely right at startup: the greeting is
-                    # spoken almost immediately) can race on _mem_cache
-                    # and on writing the same cache file.
+                    # spoken almost immediately) can race on _mem_cache.
                     with self.state.tts_lock:
-                        if out.exists():
-                            continue
-                        _asyncio.run(self.tts._synthesize(phrase, out))
-                        self.tts._mem_cache[phrase] = out
-                        log.debug("Pre-warmed TTS: %s", out.name)
+                        self.tts.prepare(phrase, cache=True)
                 except Exception as exc:
                     log.debug("TTS pre-warm failed for phrase: %s", exc)
         # Only pre-warm if not muted and cache files don't already exist
@@ -118,7 +125,11 @@ class JarvisApp:
         self.state.running = False
 
     def _process(self, query: str, source: str = "voice") -> str:
-        """Dispatch query, print + speak response. TTS runs in background."""
+        """
+        Handle one request: print the response, and speak it while it is
+        still being written. Voice mode returns without waiting for the
+        speech to end, so the microphone can listen for an interruption.
+        """
         query = query.strip()
         if not query:
             return ""
@@ -126,19 +137,28 @@ class JarvisApp:
         log.info("[%s] Query: %r", source.upper(), query)
         self.state.last_query = query
 
-        response = self.dispatcher.dispatch(query)
+        speech = SpeechStream(self.tts)
+        streamed = False
+
+        def on_text(piece: str) -> None:
+            nonlocal streamed
+            streamed = True
+            speech.feed(piece)
+
+        response = self.dispatcher.dispatch(query, on_text)
         response = response.strip() if response else ""
+        if not streamed:
+            speech.cache = True     # built-in replies come up again and again
+            speech.feed(response)
+        speech.finish()
         self.state.last_response = response
         self.state.add_history(query, response, source=source)
 
         if response:
             print(f"\n💬  {response}\n")
-            if source == "text":
-                # Text mode: block so the prompt doesn't jump ahead
-                self.tts.speak(response)
-            else:
-                # Voice mode: speak in background — mic stays live immediately
-                self.tts.speak_async(response)
+        if source == "text":
+            # Text mode: wait, so the prompt doesn't jump ahead
+            speech.wait()
 
         return response
 
@@ -162,7 +182,7 @@ class JarvisApp:
     # ── Voice loop ────────────────────────────────────────────────────────────
     def _run_voice_loop(self) -> None:
         always = self.settings.always_listen
-        use_wake_model = (not always) and self.wake_engine is not None and self.wake_engine.available
+        use_wake_model = self.wake_engine is not None and self.wake_engine.available
         if always:
             wake_str = "always-listening mode"
         elif use_wake_model:
@@ -185,128 +205,12 @@ class JarvisApp:
         self.tts.speak(startup_msg)
 
         print("🎙️  Listening …\n")
-        if always:
-            self._run_voice_loop_always_listen()
-        elif use_wake_model:
-            self._run_voice_loop_wake_model()
-        else:
-            self._run_voice_loop_transcript_matching()
-
-    def _run_voice_loop_always_listen(self) -> None:
-        """No wake-word gating at all — transcribe and process everything."""
-        consecutive_errors = 0
-        while self.state.running:
-            try:
-                text = self.stt.listen_once()
-            except Exception as exc:
-                consecutive_errors = self._handle_listen_error(exc, consecutive_errors)
-                continue
-            if not text or len(text.strip()) < 2:
-                continue
-            consecutive_errors = 0
-            print(f"👂  Heard: {text!r}")
-            self._process(text, source="voice")
-
-    def _run_voice_loop_wake_model(self) -> None:
-        """
-        Cheap continuous audio-level wake-word detection (openWakeWord).
-        Whisper only runs for the follow-up command after a trigger, never
-        just to check whether the wake word was said.
-        """
-        while self.state.running:
-            detected = self.stt.listen_for_wake_word(self.wake_engine)
-
-            if not self.wake_engine.available:
-                # The engine disabled itself mid-session (an unexpected
-                # inference error — see WakeWordEngine.process_chunk).
-                # Without this check, listen_for_wake_word() would just
-                # keep returning False forever and Jarvis would silently
-                # stop responding to the wake word for the rest of the
-                # run, with no visible sign anything was wrong.
-                log.warning(
-                    "Wake-word model stopped working mid-session — "
-                    "switching to text-transcript wake-word matching "
-                    "for the rest of this run."
-                )
-                print(
-                    "\n⚠️  Wake-word model stopped working — switching to "
-                    "text-based wake-word matching.\n"
-                )
-                self._run_voice_loop_transcript_matching()
-                return
-
-            if not detected:
-                continue  # state.running went False, or a transient device error
-
-            self.wake_engine.reset()
-            print("🎯  Wake word detected!")
-            self.tts.speak("Yes?")
-            print("🎙️  Listening for command …")
-            orig_pause = self.state.settings.mic_pause_threshold
-            self.state.settings.mic_pause_threshold = 0.6
-            try:
-                command_text = self.stt.listen_once()
-            except Exception as exc:
-                log.warning("Listen error after wake word: %s", exc)
-                command_text = None
-            finally:
-                self.state.settings.mic_pause_threshold = orig_pause
-            if command_text and command_text.strip():
-                print(f"👂  Heard: {command_text!r}")
-                self._process(command_text, source="voice")
-
-    def _run_voice_loop_transcript_matching(self) -> None:
-        """
-        Fallback used when openwakeword isn't installed/enabled: transcribe
-        every utterance with Whisper, then check the text for the wake
-        word — the original behavior, preserved so this feature is a pure
-        opt-in upgrade rather than a hard requirement.
-        """
-        consecutive_errors = 0
-        while self.state.running:
-            try:
-                text = self.stt.listen_once()
-            except Exception as exc:
-                consecutive_errors = self._handle_listen_error(exc, consecutive_errors)
-                continue
-
-            if not text or len(text.strip()) < 2:
-                continue
-
-            consecutive_errors = 0
-            print(f"👂  Heard: {text!r}")
-            log.debug("Heard: %r", text)
-
-            found, command_text = self.stt.contains_wake_word(text)
-            if found:
-                if command_text:
-                    # Command came in the same utterance as the wake word
-                    self._process(command_text, source="voice")
-                else:
-                    # Wake word only — prompt and do a short focused listen
-                    self.tts.speak("Yes?")
-                    print("🎙️  Listening for command …")
-                    orig_pause = self.state.settings.mic_pause_threshold
-                    self.state.settings.mic_pause_threshold = 0.6
-                    followup = self.stt.listen_once()
-                    self.state.settings.mic_pause_threshold = orig_pause
-                    if followup and followup.strip():
-                        print(f"👂  Follow-up: {followup!r}")
-                        self._process(followup, source="voice")
-            else:
-                log.debug("No wake word detected in: %r", text)
-                print(f"💤  (no wake word — heard: {text!r})")
-
-    def _handle_listen_error(self, exc: Exception, consecutive_errors: int) -> int:
-        log.warning("Listen error: %s", exc)
-        consecutive_errors += 1
-        if consecutive_errors >= 5:
-            log.error("Too many consecutive mic errors. Check your microphone.")
-            self.tts.speak("I'm having trouble with the microphone.")
-            time.sleep(3)
-            return 0
-        time.sleep(0.05)  # brief back-off to avoid CPU spin on errors
-        return consecutive_errors
+        VoiceLoop(
+            self.state, self.stt, self.tts, self.wake_engine,
+            handle=self._process,
+            cancel_request=self.brain.cancel if self.brain else lambda: None,
+            cancel_pending=self.dispatcher.cancel_pending,
+        ).run()
 
     # ── Entry point ───────────────────────────────────────────────────────────
     def run(self) -> None:

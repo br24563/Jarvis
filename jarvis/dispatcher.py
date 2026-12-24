@@ -17,7 +17,7 @@ from .commands import _APP_MAP, active_ai, cmd_ask_ai
 from .utils import parse_spoken_duration
 
 # Said to end the exchange. Handled here so they are instant and work offline.
-_SILENCE = frozenset({
+SILENCE_PHRASES = frozenset({
     "stop", "stop it", "stop talking", "be quiet", "quiet", "shut up", "enough",
     "never mind", "nevermind", "forget it", "cancel",
 })
@@ -107,8 +107,8 @@ class Dispatcher:
         """
         Handle one request and return the full response (never raises).
 
-        Everything to be said also goes through `on_text`: in pieces while
-        the AI is still writing, or in one go for a command.
+        The AI's words also go to `on_text` as they are written. A command's
+        response is only returned.
         """
         self.state.conversation_over = False
         query = text.strip().lower().replace("’", "'").strip(" .!?")
@@ -139,8 +139,6 @@ class Dispatcher:
         if self.brain is not None and response:
             # So that "make it fifteen" makes sense to it afterwards
             self.brain.note(text.strip(), response)
-        if on_text is not None and response:
-            on_text(response)
         return response
 
     def _claude_on(self) -> bool:
@@ -182,7 +180,7 @@ class Dispatcher:
         return None
 
     def _closing(self, query: str) -> str | None:
-        if query in _SILENCE:
+        if query in SILENCE_PHRASES:
             self.state.conversation_over = True
             return ""
         if query in _THANKS:

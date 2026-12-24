@@ -131,6 +131,12 @@ class JarvisState:
         self._temp_files.append(p)
         return p
 
+    def drop_temp(self, p: pathlib.Path) -> None:
+        """Delete a file from mk_temp() as soon as it is no longer needed."""
+        p.unlink(missing_ok=True)
+        if p in self._temp_files:
+            self._temp_files.remove(p)
+
     def cleanup(self) -> None:
         for p in self._temp_files:
             try:
